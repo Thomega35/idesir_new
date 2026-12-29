@@ -145,13 +145,26 @@ sensibles à Traefik sans décision et sécurisation explicites.
 
 ## À faire
 
-- [ ] Externaliser progressivement la configuration des scripts Python et
-      shell dans le `.env` local, préserver les originaux privés et tester
-      l'équivalence avant de remplacer les modèles `.dist`.
-- [ ] Pour les scripts privilégiés du VPS, prévoir une configuration
-      déclarative minimale appartenant à root, sans exécuter son contenu.
-- [ ] Tester le nouveau dispositif sur une copie isolée et vérifier une
-      restauration avant de migrer la sauvegarde automatique existante.
+Les contrôles automatisés couvrent une partie des scripts et des notifications,
+mais ne remplacent pas une restauration réelle ni les tests métier. La
+sauvegarde automatique est planifiée ; sa première exécution réelle et la
+restauration complète restent à vérifier.
+
+- [ ] [Externaliser la configuration des scripts locaux](https://github.com/Thomega35/idesir_new/issues/1),
+      préserver les originaux privés et tester l'équivalence des modèles.
+- [ ] [Protéger la configuration des scripts privilégiés du VPS](https://github.com/Thomega35/idesir_new/issues/2)
+      avec une configuration déclarative minimale appartenant à root.
+- [ ] [Valider les sauvegardes et une restauration complète](https://github.com/Thomega35/idesir_new/issues/3),
+      y compris la première exécution et la copie hors site.
+- [ ] [Créer et intégrer une campagne HelloAsso de dons libres](https://github.com/Thomega35/idesir_new/issues/4),
+      après validation par l'association.
+- [ ] [Vérifier les synchronisations Google Sheets et les accès MySQL](https://github.com/Thomega35/idesir_new/issues/5)
+      avant toute restriction.
+- [ ] [Préparer la migration, les certificats et le retour arrière](https://github.com/Thomega35/idesir_new/issues/6)
+      sans exposition ni bascule avant accord explicite.
+- [ ] [Valider les notifications métier et étudier LimeSurvey](https://github.com/Thomega35/idesir_new/issues/7).
+- [ ] [Tester les parcours métier sur une copie isolée](https://github.com/Thomega35/idesir_new/issues/8),
+      notamment les connexions, questionnaires et tableaux Metabase.
 
 ## Fichiers publics et configuration locale
 

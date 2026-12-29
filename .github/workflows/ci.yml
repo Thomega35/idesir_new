@@ -14,9 +14,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Récupérer le dépôt
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
+        run: |
+          # Le dépôt est public et utilise le format Git SHA-256.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "SHA-256 Git attendu." >&2; exit 1; }
+          git init --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - name: Tester les scripts Google Apps Script
         run: |
