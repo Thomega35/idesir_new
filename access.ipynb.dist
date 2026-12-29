@@ -1,0 +1,39 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "# Gestion de rôle WordPress\n",
+    "Exemple à configurer et à tester sur une copie isolée. Aucun compte réel n'est inclus."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os\n",
+    "import requests\n",
+    "\n",
+    "def elevate(user_id, role):\n",
+    "    base = os.environ['WORDPRESS_URL'].rstrip('/')\n",
+    "    auth = (os.environ['WORDPRESS_USER'], os.environ['WORDPRESS_APP_PASSWORD'])\n",
+    "    response = requests.post(f'{base}/wp-json/wp/v2/users/{user_id}',\n",
+    "                             auth=auth, json={'roles': [role]}, timeout=20)\n",
+    "    response.raise_for_status()\n",
+    "    return response.json()\n"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}

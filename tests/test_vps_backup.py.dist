@@ -1,0 +1,314 @@
+import os
+import io
+import fcntl
+from pathlib import Path
+import shlex
+import sqlite3
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+VOLUME = "example-wordpress-volume"
+
+
+def executable(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+class SourceBackupTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.work = Path(self.temporary.name)
+        self.bin = self.work / "bin"
+        self.bin.mkdir()
+        self.state = self.work / "state"
+        self.state.mkdir()
+        self.marker = self.state / "restart-metabase"
+        self.running = self.work / "metabase-running"
+        self.running.write_text("true")
+        self.started = self.work / "metabase-started"
+        self.started.write_text("original")
+        self.root = self.work / "docker"
+        (self.root / "metabase").mkdir(parents=True)
+        (self.root / "metabase/metabase.db.mv.db").write_bytes(b"cold h2")
+        proxy = self.root / "nginx-proxy-manager/data"
+        proxy.mkdir(parents=True)
+        with sqlite3.connect(proxy / "database.sqlite") as db:
+            db.execute("CREATE TABLE example (id INTEGER)")
+        (self.root / "wordpress/wp-content").mkdir(parents=True)
+        (self.root / "wordpress/.htaccess").write_text("test")
+        (self.root / "docker-compose.yml").write_text("test")
+
+        executable(self.bin / "docker", f"""#!/usr/bin/env python3
+import io, json, os, pathlib, sys, tarfile
+args = sys.argv[1:]
+running = pathlib.Path(os.environ["TEST_RUNNING"])
+if args[:2] == ["inspect", "-f"]:
+    if "State.Running" in args[2]:
+        print(running.read_text())
+    elif "State.StartedAt" in args[2]:
+        print(pathlib.Path(os.environ["TEST_STARTED"]).read_text())
+    elif "IPAddress" in args[2]:
+        print("127.0.0.1")
+    elif "len .Mounts" in args[2]:
+        print(0)
+    else:
+        print("{VOLUME}")
+elif args[0] == "inspect":
+    if os.environ.get("TEST_REAL_TAR") == "1":
+        db = ["MYSQL_ROOT_PASSWORD=test", "MYSQL_DATABASE=test", "MYSQL_USER=test", "MYSQL_PASSWORD=test"]
+        wordpress = ["WORDPRESS_DB_HOST=wordpress_bdd", "WORDPRESS_DB_USER=test", "WORDPRESS_DB_PASSWORD=test", "WORDPRESS_DB_NAME=wp"]
+        lime = ["DB_TYPE=mysql", "DB_HOST=limesurvey_bdd", "DB_NAME=ls", "DB_USERNAME=test", "DB_PASSWORD=test",
+                "ADMIN_USER=test", "ADMIN_PASSWORD=test", "ADMIN_NAME=test", "ADMIN_EMAIL=test@example.invalid"]
+        envs = {{"wordpress_bdd": db, "limesurvey_bdd": db, "metabase_bdd": db, "wordpress": wordpress, "limesurvey": lime}}
+        print(json.dumps([{{"Name": "/" + name, "Config": {{"Env": env}}}} for name, env in envs.items()]))
+    else:
+        print("[]")
+elif args[0] == "exec":
+    if "information_schema.tables" in args[4]:
+        print(os.environ.get("TEST_NONTRANSACTIONAL", "0"))
+    elif os.environ.get("TEST_DUMP_FAIL") == args[1]:
+        sys.exit(1)
+    else:
+        if os.environ.get("TEST_REAL_TAR") == "1":
+            names = {{"wordpress_bdd": ["wp"], "limesurvey_bdd": ["ls"], "metabase_bdd": ["idesir", "example_metabase_cache"]}}
+            for name in names[args[1]]:
+                print("-- Current Database: `" + name + "`")
+                print("CREATE DATABASE `" + name + "`;")
+        print("-- Dump completed on test")
+elif args[0] == "stop":
+    running.write_text("false")
+elif args[0] == "start":
+    running.write_text("true")
+elif args[0] == "export":
+    if os.environ.get("TEST_REAL_TAR") == "1":
+        with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+            data = b"limesurvey"
+            entry = tarfile.TarInfo("var/www/html/index.php")
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    else:
+        print("container archive")
+else:
+    sys.exit(1)
+""")
+        executable(self.bin / "systemd-run", """#!/bin/sh
+exit "${TEST_WATCHDOG_FAIL:-0}"
+""")
+        executable(self.bin / "curl", """#!/bin/sh
+printf '{"status":"ok"}'
+""")
+        executable(self.bin / "systemctl", """#!/usr/bin/env python3
+import os, pathlib, sys
+if sys.argv[1] == "start":
+    if os.environ.get("TEST_RECOVERY_FAIL") == "1":
+        sys.exit(1)
+    pathlib.Path(os.environ["TEST_RUNNING"]).write_text("true")
+    pathlib.Path(os.environ["TEST_MARKER"]).unlink(missing_ok=True)
+""")
+        executable(self.bin / "cp", """#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+if os.environ.get("TEST_COPY_FAIL") == "1":
+    sys.exit(1)
+shutil.copyfile(sys.argv[-2], sys.argv[-1])
+if os.environ.get("TEST_WATCHDOG_FIRED") == "1":
+    pathlib.Path(os.environ["TEST_RUNNING"]).write_text("true")
+    pathlib.Path(os.environ["TEST_MARKER"]).unlink()
+if os.environ.get("TEST_RESTART_DURING_COPY") == "1":
+    pathlib.Path(os.environ["TEST_STARTED"]).write_text("changed")
+""")
+        executable(self.bin / "tar", """#!/usr/bin/env python3
+import gzip, sys
+args = sys.argv[1:]
+if "-czf" in args:
+    with gzip.open(args[args.index("-czf") + 1], "wb") as target:
+        target.write(b"archive")
+elif "-cf" in args:
+    sys.stdout.buffer.write(b"test archive")
+else:
+    sys.exit(1)
+""")
+        original = (SCRIPTS / "vps-backup-source.sh").read_text()
+        replacements = {
+            "PATH=/usr/sbin:/usr/bin:/sbin:/bin": f"PATH={shlex.quote(str(self.bin))}:/usr/sbin:/usr/bin:/sbin:/bin",
+            '"$(id -u)"': '"0"',
+            "root=/srv/idesir-example/docker": f"root={shlex.quote(str(self.root))}",
+            "state=/var/lib/idesir-backup": f"state={shlex.quote(str(self.state))}",
+            "/run/lock/idesir-vps-backup.lock": str(self.work / "backup.lock"),
+            'available=$(df -PB1 /srv/idesir-example | awk \'NR == 2 {print $4}\')': "available=40000000000",
+            "/srv/idesir-example/.idesir-backup.XXXXXXXX": str(self.work / ".idesir-backup.XXXXXXXX"),
+        }
+        for before, after in replacements.items():
+            self.assertIn(before, original)
+            original = original.replace(before, after)
+        self.script = self.work / "source.sh"
+        executable(self.script, original)
+        self.env = os.environ | {
+            "TEST_RUNNING": str(self.running), "TEST_STARTED": str(self.started),
+            "TEST_MARKER": str(self.marker),
+        }
+
+    def run_source(self, **overrides):
+        return subprocess.run(
+            ["bash", str(self.script)], env=self.env | overrides,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def test_success_and_cleanup(self):
+        result = self.run_source()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout, b"test archive")
+        self.assertEqual(self.running.read_text(), "true")
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(list(self.work.glob(".idesir-backup.*")))
+
+    def test_backup_archive_can_be_prepared_for_restore(self):
+        fake_root = self.work / "root"
+        (fake_root / "srv/idesir-example").mkdir(parents=True)
+        (fake_root / "srv/idesir-example/docker").symlink_to(self.root, target_is_directory=True)
+        volume = fake_root / "var/lib/docker/volumes" / VOLUME / "_data"
+        volume.mkdir(parents=True)
+        (volume / "index.php").write_text("wordpress")
+        (self.root / "wordpress/wp-content/plugin.php").write_text("plugin")
+        (self.root / "metabase/csv.metabase-driver.jar").write_bytes(b"driver")
+        (self.bin / "tar").unlink()
+        text = self.script.read_text().replace("tar -C / -czf", f"tar -C {shlex.quote(str(fake_root))} -czf")
+        self.script.write_text(text)
+
+        result = self.run_source(TEST_REAL_TAR="1")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        backup = self.work / "backup"
+        backup.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(result.stdout)) as archive:
+            archive.extractall(backup, filter="data")
+        verified = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=backup, capture_output=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr.decode())
+        target = self.work / "restored"
+        restored = subprocess.run(
+            ["python3", str(SCRIPTS / "prepare-restore.py"), str(backup), str(target)],
+            capture_output=True,
+        )
+        self.assertEqual(restored.returncode, 0, restored.stderr.decode())
+        self.assertEqual((target / "metabase/metabase.db.mv.db").read_bytes(), b"cold h2")
+        self.assertEqual((target / "wordpress/wp-content/plugin.php").read_text(), "plugin")
+        self.assertEqual((target / "limesurvey/html/index.php").read_bytes(), b"limesurvey")
+
+    def test_dump_failure_does_not_stop_metabase(self):
+        result = self.run_source(TEST_DUMP_FAIL="limesurvey_bdd")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(self.running.read_text(), "true")
+        self.assertFalse(self.marker.exists())
+
+    def test_copy_failure_restarts_metabase(self):
+        result = self.run_source(TEST_COPY_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(self.running.read_text(), "true")
+        self.assertFalse(self.marker.exists())
+
+    def test_failed_restart_keeps_recovery_marker(self):
+        result = self.run_source(TEST_RECOVERY_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(self.running.read_text(), "false")
+        self.assertTrue(self.marker.exists())
+
+        recovery = (SCRIPTS / "vps-metabase-recover.sh").read_text()
+        recovery = recovery.replace(
+            "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+            f"PATH={shlex.quote(str(self.bin))}:/usr/sbin:/usr/bin:/sbin:/bin",
+        ).replace(
+            "marker=/var/lib/idesir-backup/restart-metabase",
+            f"marker={shlex.quote(str(self.marker))}",
+        )
+        script = self.work / "recover.sh"
+        executable(script, recovery)
+        retried = subprocess.run(["bash", str(script)], env=self.env, capture_output=True)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        self.assertEqual(self.running.read_text(), "true")
+        self.assertFalse(self.marker.exists())
+
+    def test_watchdog_firing_during_copy_invalidates_backup(self):
+        result = self.run_source(TEST_WATCHDOG_FIRED="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(self.running.read_text(), "true")
+
+    def test_intermediate_restart_invalidates_backup(self):
+        result = self.run_source(TEST_RESTART_DURING_COPY="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(self.running.read_text(), "true")
+        self.assertFalse(self.marker.exists())
+
+    def test_nontransactional_wordpress_is_rejected(self):
+        result = self.run_source(TEST_NONTRANSACTIONAL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.running.read_text(), "true")
+
+    def test_existing_backup_does_not_trigger_recovery(self):
+        self.marker.touch()
+        self.running.write_text("false")
+        with (self.work / "backup.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.run_source()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.running.read_text(), "false")
+        self.assertTrue(self.marker.exists())
+
+    def test_existing_recovery_marker_is_not_claimed(self):
+        self.marker.touch()
+        self.running.write_text("false")
+        result = self.run_source()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.running.read_text(), "false")
+        self.assertTrue(self.marker.exists())
+
+
+class LocalBackupTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        work = Path(self.temporary.name)
+        self.metrics = work / "metrics.prom"
+        (work / ".env").write_text("")
+        bin_dir = work / "bin"
+        bin_dir.mkdir()
+        executable(bin_dir / "restic", '#!/bin/sh\nexit "${TEST_RESTIC_FAIL:-0}"\n')
+        original = (SCRIPTS / "backup-vps.sh").read_text()
+        original = original.replace("/var/lib/example-metrics/restic-result-idesir.prom", str(self.metrics))
+        original = original.replace("/tmp/homelab-backup.lock", str(work / "local.lock"))
+        original = original.replace("/tmp/homelab-backup-nas.lock", str(work / "nas.lock"))
+        self.script = work / "backup.sh"
+        executable(self.script, original)
+        self.env = os.environ | {"RESTIC_HOST": "example-server", "PATH": f"{bin_dir}:/usr/bin:/bin"}
+
+    def test_success_records_timestamp(self):
+        result = subprocess.run(["bash", str(self.script)], env=self.env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn('homelab_restic_last_run_success{group="idesir"} 1', self.metrics.read_text())
+        timestamp = self.metrics.read_text().splitlines()[1].split()[1]
+        self.assertGreater(int(timestamp), 0)
+
+    def test_failure_retains_last_success(self):
+        self.metrics.write_text(
+            'homelab_restic_last_run_success{group="idesir"} 1\n'
+            'homelab_restic_last_success_timestamp_seconds{group="idesir"} 123\n'
+        )
+        result = subprocess.run(
+            ["bash", str(self.script)], env=self.env | {"TEST_RESTIC_FAIL": "1"}, capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('homelab_restic_last_run_success{group="idesir"} 0', self.metrics.read_text())
+        self.assertIn('homelab_restic_last_success_timestamp_seconds{group="idesir"} 123', self.metrics.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

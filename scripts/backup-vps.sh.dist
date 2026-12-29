@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+metrics=/var/lib/example-metrics/restic-result-idesir.prom
+success=0
+last_success=0
+if [[ -f "$metrics" ]]; then
+    last_success=$(awk '$1 == "homelab_restic_last_success_timestamp_seconds{group=\"idesir\"}" && $2 ~ /^[0-9]+$/ {print $2}' "$metrics")
+    [[ "$last_success" =~ ^[0-9]+$ ]] || last_success=0
+fi
+
+report() {
+    status=$?
+    trap - EXIT
+    if [[ "$success" == 1 ]]; then
+        last_success=$(date +%s)
+    fi
+    temp=$(mktemp "${metrics}.XXXXXX") || { echo "Échec de création de la métrique." >&2; exit 1; }
+    if ! {
+        printf 'homelab_restic_last_run_success{group="idesir"} %s\n' "$success"
+        printf 'homelab_restic_last_success_timestamp_seconds{group="idesir"} %s\n' "$last_success"
+        printf 'idesir_backup_monitor_timestamp_seconds %s\n' "$(date +%s)"
+    } > "$temp" || ! chmod 644 "$temp" || ! mv -f -- "$temp" "$metrics"; then
+        rm -f -- "$temp"
+        echo "Échec d'écriture de la métrique." >&2
+        status=1
+    fi
+    exit "$status"
+}
+trap report EXIT
+trap 'exit 1' HUP INT TERM
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+set -a
+source "$SCRIPT_DIR/.env"
+set +a
+
+[[ "${RESTIC_HOST:-example-server}" == example-server ]] || { echo "Hôte Restic inattendu." >&2; exit 1; }
+export RESTIC_HOST=example-server
+exec 8>/tmp/homelab-backup.lock
+flock -n 8 || { echo "Sauvegarde locale déjà en cours." >&2; exit 1; }
+exec 9>/tmp/homelab-backup-nas.lock
+flock -n 9 || { echo "Sauvegarde NAS déjà en cours." >&2; exit 1; }
+
+timeout -s TERM -k 30 2700 \
+    restic backup --tag homelab --tag idesir-vps --group-by host,tags \
+    --stdin-from-command --stdin-filename idesir-vps.tar -- \
+    ssh -i /srv/idesir-client/homelab-compose/restic/secrets/idesir-backup-ssh-key \
+    -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile=/srv/idesir-client/homelab-compose/restic/secrets/idesir-known-hosts \
+    -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+    -p 22 example-collect@vps.example.invalid backup
+success=1

@@ -1,0 +1,15 @@
+[Unit]
+Description=Restart Metabase after an interrupted IDESIR backup
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/var/lib/idesir-backup/restart-metabase
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/idesir-metabase-recover
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=multi-user.target

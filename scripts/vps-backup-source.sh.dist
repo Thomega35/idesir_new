@@ -1,0 +1,138 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+if [[ "$(id -u)" != 0 || "$#" != 0 ]]; then
+    echo "Commande de sauvegarde interdite." >&2
+    exit 1
+fi
+
+root=/srv/idesir-example/docker
+state=/var/lib/idesir-backup
+marker=$state/restart-metabase
+wp_volume=example-wordpress-volume
+work=
+watchdog=
+marker_owned=0
+
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [[ "$marker_owned" == 1 && -f "$marker" ]]; then
+        if ! systemctl start idesir-metabase-recover.service; then
+            echo "ÉCHEC : redémarrage Metabase ; récupération automatique à vérifier." >&2
+            status=1
+        fi
+    fi
+    if [[ -n "$watchdog" && ! -f "$marker" ]]; then
+        systemctl stop "$watchdog.timer" || status=1
+    fi
+    if [[ -n "$work" ]]; then
+        rm -f -- "$work/wordpress_bdd.sql.gz" "$work/limesurvey_bdd.sql.gz" \
+            "$work/metabase_bdd.sql.gz" "$work/metabase-h2.mv.db" \
+            "$work/metabase-h2.mv.db.gz" "$work/racine.tar.gz" \
+            "$work/wordpress-wp-content.tar.gz" "$work/limesurvey-conteneur.tar.gz" \
+            "$work/nginx-proxy-manager.sqlite" "$work/docker-container-inspect.json" \
+            "$work/SHA256SUMS" || status=1
+        rmdir -- "$work" || status=1
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+exec 9>/run/lock/idesir-vps-backup.lock
+flock -n 9 || { echo "Une sauvegarde IDESIR est déjà en cours." >&2; exit 1; }
+[[ ! -e "$marker" ]] || { echo "Récupération Metabase en attente." >&2; exit 1; }
+[[ "$(docker inspect -f '{{.State.Running}}' metabase)" == true ]] \
+    || { echo "Metabase n'est pas actif." >&2; exit 1; }
+metabase_start=$(docker inspect -f '{{.State.StartedAt}}' metabase)
+[[ "$(docker inspect -f '{{len .Mounts}}' limesurvey)" == 0 ]] \
+    || { echo "Les montages LimeSurvey ont changé ; inventaire requis." >&2; exit 1; }
+[[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Name}}{{end}}{{end}}' wordpress)" == "$wp_volume" ]] \
+    || { echo "Le volume WordPress a changé ; inventaire requis." >&2; exit 1; }
+
+available=$(df -PB1 /srv/idesir-example | awk 'NR == 2 {print $4}')
+[[ "$available" =~ ^[0-9]+$ && "$available" -ge 32212254720 ]] \
+    || { echo "Moins de 30 Gio disponibles pour la sauvegarde." >&2; exit 1; }
+# Ten bounded staging files plus a 10 GiB reserve; fail instead of filling the VPS.
+ulimit -f 2097152
+work=$(mktemp -d /srv/idesir-example/.idesir-backup.XXXXXXXX)
+
+for db in wordpress_bdd metabase_bdd; do
+    nontransactional=$(docker exec "$db" sh -c '
+        export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
+        mysql -uroot --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN (\"information_schema\",\"mysql\",\"performance_schema\",\"sys\") AND table_type=\"BASE TABLE\" AND (engine IS NULL OR engine != \"InnoDB\")"
+    ')
+    [[ "$nontransactional" == 0 ]] || { echo "Tables non transactionnelles dans $db." >&2; exit 1; }
+done
+
+for db in wordpress_bdd limesurvey_bdd metabase_bdd; do
+    mode=--single-transaction
+    [[ "$db" != limesurvey_bdd ]] || mode=--lock-all-tables
+    docker exec "$db" sh -c '
+        export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
+        exec mysqldump -uroot "$1" --routines --events --triggers --all-databases --set-gtid-purged=OFF
+    ' sh "$mode" | gzip > "$work/$db.sql.gz"
+    gzip -t "$work/$db.sql.gz"
+    gzip -dc "$work/$db.sql.gz" | tail -n 1 | grep -q '^-- Dump completed on '
+done
+
+watchdog="idesir-metabase-backup-$$"
+systemd-run --quiet --on-active=10m --unit="$watchdog" \
+    /usr/bin/systemctl start idesir-metabase-recover.service
+marker_owned=1
+touch "$marker"
+sync -f "$marker"
+timeout 90 docker stop -t 45 metabase >/dev/null
+[[ "$(docker inspect -f '{{.State.Running}}' metabase)" == false ]]
+timeout 120 cp -- "$root/metabase/metabase.db.mv.db" "$work/metabase-h2.mv.db"
+[[ -f "$marker" && "$(docker inspect -f '{{.State.Running}}' metabase)" == false \
+    && "$(docker inspect -f '{{.State.StartedAt}}' metabase)" == "$metabase_start" ]] \
+    || { echo "Metabase a redémarré pendant la copie ; sauvegarde annulée." >&2; exit 1; }
+systemctl start idesir-metabase-recover.service
+[[ ! -e "$marker" ]] || { echo "Redémarrage Metabase non confirmé." >&2; exit 1; }
+systemctl stop "$watchdog.timer"
+watchdog=
+gzip -c "$work/metabase-h2.mv.db" > "$work/metabase-h2.mv.db.gz"
+rm -f -- "$work/metabase-h2.mv.db"
+
+python3 - "$root/nginx-proxy-manager/data/database.sqlite" "$work/nginx-proxy-manager.sqlite" <<'PY'
+import sqlite3
+import sys
+
+source = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+target = sqlite3.connect(sys.argv[2])
+try:
+    source.backup(target)
+    if target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise SystemExit("Vérification SQLite du proxy échouée.")
+finally:
+    target.close()
+    source.close()
+PY
+
+docker inspect wordpress wordpress_bdd limesurvey limesurvey_bdd metabase metabase_bdd nginx-pm \
+    > "$work/docker-container-inspect.json"
+tar -C / -czf "$work/racine.tar.gz" \
+    --exclude='./srv/idesir-example/docker/metabase/metabase.db.mv.db' \
+    --exclude='./srv/idesir-example/docker/metabase/metabase.db.trace.db' \
+    --exclude='./srv/idesir-example/docker/nginx-proxy-manager/data/database.sqlite*' \
+    "./var/lib/docker/volumes/$wp_volume/_data" \
+    ./srv/idesir-example/docker/wordpress/.htaccess ./srv/idesir-example/docker/metabase \
+    ./srv/idesir-example/docker/nginx-proxy-manager ./srv/idesir-example/docker/docker-compose.yml
+tar -C "$root/wordpress/wp-content" -czf "$work/wordpress-wp-content.tar.gz" .
+docker export limesurvey | gzip > "$work/limesurvey-conteneur.tar.gz"
+gzip -t "$work/racine.tar.gz" "$work/wordpress-wp-content.tar.gz" \
+    "$work/limesurvey-conteneur.tar.gz" "$work/metabase-h2.mv.db.gz"
+(
+    cd "$work"
+    sha256sum wordpress_bdd.sql.gz limesurvey_bdd.sql.gz metabase_bdd.sql.gz \
+        metabase-h2.mv.db.gz racine.tar.gz wordpress-wp-content.tar.gz \
+        limesurvey-conteneur.tar.gz nginx-proxy-manager.sqlite docker-container-inspect.json > SHA256SUMS
+    tar -cf - wordpress_bdd.sql.gz limesurvey_bdd.sql.gz metabase_bdd.sql.gz \
+        metabase-h2.mv.db.gz racine.tar.gz wordpress-wp-content.tar.gz \
+        limesurvey-conteneur.tar.gz nginx-proxy-manager.sqlite docker-container-inspect.json SHA256SUMS
+)

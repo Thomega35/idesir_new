@@ -1,0 +1,427 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Hello ! Mon rôle à moi c'est de prendre les données du site internet et de les mettre dans ce tableur
+//  Il y a donc plusieurs tâches :
+//    - Se connecter à la base de données
+//    - Récupérer via une super requête la liste des comptes avec toutes les infos utiles
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/******************************************************
+**
+**    Récupération des données sur le serveur IDESIR
+**
+*******************************************************/
+
+function requiredConfig(name) {
+  const value = PropertiesService.getScriptProperties().getProperty(name);
+  if (!value) throw new Error(`Configuration manquante : ${name}`);
+  return value;
+}
+
+const bdd_host = requiredConfig('DB_HOST');
+const bdd_port = requiredConfig('DB_PORT');
+const bdd_name = requiredConfig('DB_NAME');
+const bdd_user = requiredConfig('DB_USER');
+const bdd_password = requiredConfig('DB_PASSWORD');
+const profile_url_base = requiredConfig('PROFILE_URL_BASE');
+
+const bdd_url = `jdbc:mysql://${bdd_host}:${bdd_port}/${bdd_name}`
+
+const_fiels_list = [
+    {'bdd_name' : 'ID', 'gsheet_name' : 'ID', 'table': 'wp_users' },
+    {'bdd_name' : 'user_email', 'gsheet_name' : 'user_email', 'table': 'wp_users' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'last_name', 'gsheet_name' : 'last_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+    {'bdd_name' : 'first_name', 'gsheet_name' : 'first_name', 'table': 'wp_usermeta' },
+]
+
+var SQL_Request="   SELECT u.ID,\
+                        u.user_email, \
+                        um1.meta_value AS first_name, \
+                        um2.meta_value AS last_name, \
+                        um5.meta_value AS _promotion_year, \
+                        um10.meta_value AS _typeofcompte, \
+                        um11.meta_value AS _ecole, \
+                        um4.meta_value AS _specialite, \
+                        um20.meta_value AS userpro_verified, \
+                        um7.meta_value AS phone_number, \
+                        um8.meta_value AS gender, \
+                        um12.meta_value AS societe, \
+                        um13.meta_value AS poste, \
+                        um14.meta_value AS ville, \
+                        um21.meta_value AS country, \
+                        um15.meta_value AS linkedin, \
+                        um9.meta_value AS profilepicture, \
+                        um3.meta_value AS description, \
+                        um22.meta_value AS twitter, \
+                        um23.meta_value AS facebook, \
+                        u.user_login, \
+                        u.user_nicename, \
+                        u.user_registered, \
+                        u.display_name \
+                    FROM wp_users u \
+                    LEFT JOIN wp_usermeta um1 ON u.ID = um1.user_id AND um1.meta_key = 'first_name'  \
+                    LEFT JOIN wp_usermeta um2 ON u.ID = um2.user_id AND um2.meta_key = 'last_name'  \
+                    LEFT JOIN wp_usermeta um5 ON u.ID = um5.user_id AND um5.meta_key = '_promotion_year'  \
+                    LEFT JOIN wp_usermeta um10 ON u.ID = um10.user_id AND um10.meta_key = '_typeofcompte'  \
+                    LEFT JOIN wp_usermeta um11 ON u.ID = um11.user_id AND um11.meta_key = '_ecole'  \
+                    LEFT JOIN wp_usermeta um4 ON u.ID = um4.user_id AND um4.meta_key = '_specialite'  \
+                    LEFT JOIN wp_usermeta um20 ON u.ID = um20.user_id AND um20.meta_key = 'userpro_verified'  \
+                    LEFT JOIN wp_usermeta um7 ON u.ID = um7.user_id AND um7.meta_key = 'phone_number'  \
+                    LEFT JOIN wp_usermeta um8 ON u.ID = um8.user_id AND um8.meta_key = 'gender'  \
+                    LEFT JOIN wp_usermeta um12 ON u.ID = um12.user_id AND um12.meta_key = 'societe'  \
+                    LEFT JOIN wp_usermeta um13 ON u.ID = um13.user_id AND um13.meta_key = 'poste'  \
+                    LEFT JOIN wp_usermeta um14 ON u.ID = um14.user_id AND um14.meta_key = 'ville'  \
+                    LEFT JOIN wp_usermeta um21 ON u.ID = um21.user_id AND um21.meta_key = 'country'  \
+                    LEFT JOIN wp_usermeta um15 ON u.ID = um15.user_id AND um15.meta_key = 'linkedin'  \
+                    LEFT JOIN wp_usermeta um9 ON u.ID = um9.user_id AND um9.meta_key = 'profilepicture'  \
+                    LEFT JOIN wp_usermeta um3 ON u.ID = um3.user_id AND um3.meta_key = 'description' \
+                    LEFT JOIN wp_usermeta um22 ON u.ID = um22.user_id AND um22.meta_key = 'twitter' \
+                    LEFT JOIN wp_usermeta um23 ON u.ID = um23.user_id AND um23.meta_key = 'facebook' ;"
+
+var spreadsheet = SpreadsheetApp.getActive();
+var diplomes_data = spreadsheet.getSheetByName('Historique Diplômes').getRange(2,1,30,9).getValues();
+
+var tmp_comment = "";
+
+function readData() {
+  // Lance la connexion à la BDD
+  var conn = Jdbc.getConnection(bdd_url, bdd_user, bdd_password);
+  // Prépare la requête
+  var stmt = conn.prepareStatement(SQL_Request);
+  stmt.setQueryTimeout(0);
+  // Execute la requête. Tout arrive là : results
+  var results = stmt.executeQuery();
+  // Récupération des METADATA, notamment  le nombre de colonnes
+  var metaData=results.getMetaData();
+  var numCols = metaData.getColumnCount();
+  // Préparation de la feuille de calcul
+  var sheet = spreadsheet.getSheetByName('SRC');
+
+  miseEnPage(sheet);
+  diplomes_data=cleanDiplomeData();
+  var traitedData = traitementDesResultats(results,numCols);
+
+  sheet.getRange(3,1,traitedData.length,numCols+7).setValues(traitedData);
+  sheet.getRange('D1').setValue(Utilities.formatDate(new Date(), "Europe/Paris", "yyyy-MM-dd'T'HH:mm:ss'Z'"));
+  // Fermeture des connexions
+  results.close();
+  stmt.close();
+}
+
+
+
+/******************************************************
+**
+**    Mise en page du Google Sheet de destination
+**
+*******************************************************/
+function miseEnPage(_Sheet){
+  _Sheet.clearContents();
+
+  // Gestion du nom des colonnes
+  _Sheet.getRange('A1:C1').setValue('NE PAS TOUCHER. Mise à jour automatique. Dernière mise à jour : ');
+  _Sheet.getRange('E1:F1').setValue('Cliquer là pour forcer la mise à jour :         ');
+  _Sheet.getRange('D1').setValue("EN COURS ...");
+  var firstRow = ["id","email","prenom","nom","promotion","type","ecole","specialite","certifie","telephone","genre","societe","poste","ville","pays","linkedin","photo","description","twitter", "facebook", "login","nicename","registered","display_name"].concat(["etablissement","composante","diplome","option","parcours","sigle","auto-comment"])
+  _Sheet.appendRow(firstRow);
+}
+
+/******************************************************
+**
+**    Parcours la liste des étudiants
+**
+*******************************************************/
+traitementDesResultats = function(_Results,_numCols){
+  var gArr = [];
+  while (_Results.next()) {
+    arr=[];
+    for (var col = 0; col < _numCols; col++) {
+      arr.push(_Results.getString(col + 1));
+    }
+
+    arr=getOfficialsForThisStudent(arr)
+
+    arr[0] = '=HYPERLINK("' + profile_url_base + arr[0] + '";' + arr[0] + ')';
+    gArr.push(arr);
+  }
+  return gArr
+}
+
+/******************************************************
+**
+**    Tente d'ajouter les informations officielles
+**   pour chaque étudiant ou ancien étudiant de la liste
+**
+*******************************************************/
+function getOfficialsForThisStudent( array_student ){
+  // Copie des données de diplome.
+  // Ca ressemble à ça : [[1991.0, 2013.0, Université Rennes 1, SPM, Magistère Matériaux, , , MagMat], [1994.0, 2003.0, Université Rennes 1, IFSIC, Diplôme d'ingénieur de l'IFSIC (DIIC), Traitement du signal et télécommunications, , DIIC -TST], [ ...
+  var potentialsLines = [];
+  tmp_comment = ""
+
+
+  if(array_student[5]!="Ancien·ne étudiant·e") return array_student.concat([" "," "," "," "," "," ","Ce n'est pas un ancien étudiant."]);
+  else if(array_student[5]=="Étudiant·e") {
+    if(Number(array_student[5])>2020) return array_student.concat([" "," "," "," "," "," ","RAS"]);
+    else return array_student.concat([" "," "," "," "," "," ","WARN - Sûr qu'il est encore étudiant lui ?"]);
+  }
+
+  // On compare la date
+  potentialsLines = selectByDate(array_student[4],diplomes_data)
+
+  // On compare par dominante
+  potentialsLines = selectByDominante(array_student[7],potentialsLines)
+
+  if(potentialsLines.length>1) {
+    tmp_comment+="Nom de possibilités avant magouille : "+potentialsLines.length+". "
+    potentialsLines=tenterDeDeduireUntrucMalgresTout(array_student,potentialsLines)
+  }
+
+  if(potentialsLines.length==1) {
+    var resultat = []
+    //_results[0] - Etablissement délivrant le diplome
+    resultat.push(potentialsLines[0][2])
+    //_results[1] - Composante d'enseignement
+    resultat.push(potentialsLines[0][3])
+    //_results[2] - Diplôme
+    resultat.push(potentialsLines[0][4])
+    //_results[3] - Option
+    resultat.push(potentialsLines[0][5])
+    //_results[4] - Parcours
+    resultat.push(potentialsLines[0][6])
+    //_results[5] - Sigle
+    resultat.push(potentialsLines[0][7])
+
+    return array_student.concat(resultat).concat(["RAS"])
+  }
+  else {
+    debugLastLines(potentialsLines)
+    return array_student.concat([" "," "," "," "," "," ",tmp_comment]);
+  }
+
+  potentialsLines.forEach(function(line){
+    console.log(line[7])
+  })
+
+
+}
+
+/**
+**    Compare les dates pour sélectionner les bonnes lignes
+**/
+function selectByDate(_Promotion, _PotentialsLines){
+  var potentialsLines = []
+
+  _Promotion=Number(_Promotion)
+  if(_Promotion==0) {
+    tmp_comment+="Il n'y a pas de date de promotion ? "
+    return _PotentialsLines
+  }
+
+  diplomes_data.forEach(function(line){
+    //Les diplomes sont distribués entre la date de début [0] et la date de fin [1]
+
+    var date_premiere_promotion = Number(line[0])
+    var date_derniere_promotion = Number(line[1])
+
+    if( _Promotion >= date_premiere_promotion){
+      if(_Promotion <= date_derniere_promotion || date_derniere_promotion==0 ) potentialsLines.push(line)
+    }
+    else console.log("KO, "+_Promotion+" < "+date_premiere_promotion)
+  });
+
+  if(potentialsLines.length==0) {
+    tmp_comment+="Cette date ne correspond à aucun diplome possible ? "
+    return _PotentialsLines
+  }
+  else return potentialsLines
+}
+
+/**
+**    Compare les dominantes pour sélectionner les bonnes lignes
+**/
+function selectByDominante(_Dominante, _PotentialsLines){
+  var potentialsLines = []
+
+  if(_Dominante=="null" || !_Dominante || _Dominante==null) {
+    tmp_comment+="Il n'y a pas de dominante ? "
+    return _PotentialsLines;
+  }
+
+  _PotentialsLines.forEach(function(line,index){
+    console.log("_Dominante = '"+_Dominante+"' // line[8] = '"+line[8]+"'")
+    // La dominante a été recopiée à la main dans la neuvième colonne, donc line[8]
+    if(_Dominante==line[8]) {
+      potentialsLines.push(line);
+    }
+  });
+
+  if(potentialsLines.length==0) {
+    tmp_comment+="Aucun diplome ne correspond à cette dominante dans ces dates. "
+    Logger.log("Aucun diplome ne correspond :: '"+_Dominante+"'")
+    return _PotentialsLines
+  }
+  else return potentialsLines
+}
+
+
+
+
+
+
+
+/***********************************************************
+**
+**    A partir de là, on va joueur aux aprentis sorciers.
+**
+************************************************************/
+
+function tenterDeDeduireUntrucMalgresTout(_Array_student,_PotentialsLines){
+  // On a dans "_PotentialsLines" les lignes restantes qui pourraient correspondre
+  // L'idée est de faire du tri en rendant notre recherche moins spécifique pour fusionner les lignes potentielles
+
+
+  /**************************************************************
+  **    1- ON TENTE DE COMPARER EN RETIRANT PARCOURS ET SIGLE
+  ***************************************************************/
+
+
+  Logger.log("["+_Array_student[0]+"] 0 - Nb de lignes : "+_PotentialsLines.length)
+
+  var compactedLines = []
+  _PotentialsLines.forEach(function(line,index){
+    compactedLines.push("-"+line[2]+line[3]+line[4]+line[5]+"-")
+  });
+
+  var newArrayOfPotentialsLines = fusionMe(compactedLines,_PotentialsLines)
+
+  Logger.log("["+_Array_student[0]+"] 1 - Nb de lignes : "+newArrayOfPotentialsLines.length)
+
+  /**************************************************************
+  **   2- ON TENTE DE SEPARER LES MAT DES NON MAT
+  ***************************************************************/
+  // On rentre dans le bidouillage. Mais on se rend compte que souvent il en reste deux : MAT et NON MAT
+  if(newArrayOfPotentialsLines.length>1 ){
+
+    var compactedLines = []
+    _PotentialsLines.forEach(function(line,index){
+      compactedLines.push("-"+line[4]+"-")
+    });
+
+    newArrayOfPotentialsLines = tryWithMaterialData( compactedLines , _PotentialsLines , _Array_student[7] , _Array_student[6]  )
+
+    Logger.log("["+_Array_student[0]+"] 2 - Nb de lignes : "+newArrayOfPotentialsLines.length)
+  }
+
+
+  /**************************************************************
+  **    3- ON TENTE EN SUPPRIMANT EN PLUS L'OPTION
+  ***************************************************************/
+
+  if(newArrayOfPotentialsLines.length>1){
+
+    // On recommence, mais encore un peu plus violamment
+    var compactedLines = []
+
+    newArrayOfPotentialsLines.forEach(function(line,index){
+      compactedLines.push("-"+line[2]+line[3]+line[4]+"-")
+    });
+
+    newArrayOfPotentialsLines = fusionMe(compactedLines,newArrayOfPotentialsLines)
+
+    Logger.log("["+_Array_student[0]+"] 3 - Nb de lignes : "+newArrayOfPotentialsLines.length)
+
+  }
+
+
+
+  return newArrayOfPotentialsLines
+
+}
+
+
+/**
+**    Retire les doublons du tableau de diplome
+**/
+function fusionMe( compactedLines , initialLines ){
+
+  var previousValue = ""
+  var toKeepIndex = []
+
+  compactedLines.forEach(function(l,i){
+    if(l!=previousValue) {
+      toKeepIndex.push(i)
+    }
+    previousValue = l
+  })
+
+  var fusionnedTable = []
+  toKeepIndex.forEach(function(index){
+    fusionnedTable.push(initialLines[index])
+  })
+
+  return fusionnedTable
+}
+
+/**
+**    Discrimine les lignes en fonction de l'appartenance aux matériaux ou non
+**/
+function tryWithMaterialData( compactedLines , initialLines, specialite , ecole ){
+  //sentence.includes(word)
+  // Les matériaux ont ça en spécialité : Matériaux (MTX) -- Parfois non remplie
+  // Les non matériaux ont ça en école : DIIC / IFSIC
+
+  var toKeepIndex = []
+  if( specialite!=null && specialite.indexOf("Matériaux")>-1 ){ // C'est un matériaux
+    // On ne garde que les lignes qui parlent de matériaux
+    compactedLines.forEach(function(l,i){
+      if(l[0].includes("Matériaux")) toKeepIndex.push(i)
+    })
+  }
+  else { // Bin c'est pas un matériaux, donc on fait l'inverse
+    compactedLines.forEach(function(l,i){
+      if(l.indexOf("Matériaux")==-1) toKeepIndex.push(i)
+    })
+  }
+
+  var fusionnedTable = []
+  toKeepIndex.forEach(function(index){
+    fusionnedTable.push(initialLines[index])
+  })
+
+  return fusionnedTable
+
+}
+
+
+/**
+**    Crer une ligne de debug pour les derniers résultats non concluants.
+**/
+function debugLastLines(_PotentialsLines){
+
+  tmp_comment+="L'algorythme n'a pas permis de déduire le diplome. Il reste "+_PotentialsLines.length+" possibilités. "
+  _PotentialsLines.forEach(function(line,index){
+    tmp_comment+=index+1+"-'"+line[7]+"' "
+  })
+
+
+}
+
+
+function cleanDiplomeData(){
+  var toReturn = [];
+  diplomes_data.forEach(function(line){
+    if(line[0]!="") toReturn.push(line)
+  })
+  return toReturn
+}

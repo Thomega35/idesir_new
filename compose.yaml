@@ -1,0 +1,162 @@
+name: idesir
+
+services:
+  wordpress_bdd:
+    image: ${IDESIR_MYSQL_IMAGE:?Définir IDESIR_MYSQL_IMAGE}
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    env_file:
+      - path: ${IDESIR_DATA_DIR:?Définir IDESIR_DATA_DIR}/env/wordpress_bdd.env
+        format: raw
+    volumes:
+      - wordpress_db:/var/lib/mysql
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/mysql/wordpress.sql.gz
+        target: /docker-entrypoint-initdb.d/wordpress.sql.gz
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [private]
+
+  wordpress:
+    image: ${IDESIR_WORDPRESS_IMAGE:?Définir IDESIR_WORDPRESS_IMAGE}
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    depends_on:
+      wordpress_bdd:
+        condition: service_healthy
+    env_file:
+      - path: ${IDESIR_DATA_DIR}/env/wordpress.env
+        format: raw
+    environment:
+      WORDPRESS_CONFIG_EXTRA: |
+        define('DISABLE_WP_CRON', true);
+        define('WP_HOME', 'http://127.0.0.1:18081');
+        define('WP_SITEURL', 'http://127.0.0.1:18081');
+    volumes:
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/wordpress/html
+        target: /var/www/html
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/wordpress/wp-content
+        target: /var/www/html/wp-content
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/wordpress/.htaccess
+        target: /var/www/html/.htaccess
+        bind:
+          create_host_path: false
+    networks: [private]
+
+  limesurvey_bdd:
+    image: ${IDESIR_MYSQL_IMAGE:?Définir IDESIR_MYSQL_IMAGE}
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    env_file:
+      - path: ${IDESIR_DATA_DIR}/env/limesurvey_bdd.env
+        format: raw
+    volumes:
+      - limesurvey_db:/var/lib/mysql
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/mysql/limesurvey.sql.gz
+        target: /docker-entrypoint-initdb.d/limesurvey.sql.gz
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [private]
+
+  limesurvey:
+    image: ${IDESIR_LIMESURVEY_IMAGE:?Définir IDESIR_LIMESURVEY_IMAGE}
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    depends_on:
+      limesurvey_bdd:
+        condition: service_healthy
+    env_file:
+      - path: ${IDESIR_DATA_DIR}/env/limesurvey.env
+        format: raw
+    volumes:
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/limesurvey/html
+        target: /var/www/html
+        bind:
+          create_host_path: false
+    networks: [private]
+
+  metabase_bdd:
+    image: ${IDESIR_MYSQL_IMAGE:?Définir IDESIR_MYSQL_IMAGE}
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    env_file:
+      - path: ${IDESIR_DATA_DIR}/env/metabase_bdd.env
+        format: raw
+    volumes:
+      - metabase_db:/var/lib/mysql
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/mysql/metabase.sql.gz
+        target: /docker-entrypoint-initdb.d/metabase.sql.gz
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [private]
+
+  metabase:
+    image: ${IDESIR_METABASE_IMAGE:?Définir IDESIR_METABASE_IMAGE}
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    depends_on:
+      metabase_bdd:
+        condition: service_healthy
+    environment:
+      MB_DB_FILE: /metabase.db/metabase.db
+      MB_SITE_URL: http://127.0.0.1:18083
+      MB_REDIRECT_ALL_REQUESTS_TO_HTTPS: "false"
+    volumes:
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/metabase
+        target: /metabase.db
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${IDESIR_DATA_DIR}/metabase/csv.metabase-driver.jar
+        target: /plugins/csv.metabase-driver.jar
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [private]
+
+volumes:
+  wordpress_db:
+  limesurvey_db:
+  metabase_db:
+
+networks:
+  private:
+    internal: true

@@ -1,0 +1,86 @@
+<?php
+
+// This migration is deliberately restricted to the isolated test copy.
+chdir('/var/www/html');
+require 'wp-load.php';
+
+if (get_site_url() !== 'http://127.0.0.1:18081' || !defined('DISABLE_WP_CRON') || !DISABLE_WP_CRON) {
+    fwrite(STDERR, "Cette migration est réservée à la copie isolée.\n");
+    exit(1);
+}
+if (!in_array('helloasso/hello-asso.php', (array) get_option('active_plugins', []), true)) {
+    fwrite(STDERR, "L'extension HelloAsso n'est pas active.\n");
+    exit(1);
+}
+
+$old = '[give_form id="103"]';
+$new = '[helloasso campaign="https://www.helloasso.com/associations/idesir/adhesions/example-campaign/" type="widget-vignette"]';
+$member = get_post(101);
+$join = get_post(102);
+$form = get_post(103);
+if (!$member || $member->post_type !== 'page' || $member->post_name !== 'example-members'
+    || !$join || $join->post_type !== 'page' || $join->post_name !== 'example-join'
+    || !$form || $form->post_type !== 'give_forms') {
+    fwrite(STDERR, "Pages ou formulaire attendus introuvables.\n");
+    exit(1);
+}
+
+$member_old = substr_count($member->post_content, $old);
+$join_old = substr_count($join->post_content, $old);
+if ($member_old === 0 && $join_old === 0 && $form->post_status === 'draft'
+    && substr_count($member->post_content, $new) === 3
+    && substr_count($join->post_content, $new) === 1
+    && !str_contains($join->post_content, 'Adhérer via Paypal')) {
+    $users = get_users(['role' => 'um_user-lim-access', 'number' => 1, 'fields' => 'ID']);
+    if (!$users) {
+        fwrite(STDERR, "Aucun compte à accès limité pour le test de rendu.\n");
+        exit(1);
+    }
+    wp_set_current_user($users[0]);
+    foreach ([$member, $join] as $page) {
+        $post = $page;
+        setup_postdata($post);
+        $rendered = apply_filters('the_content', $post->post_content);
+        if (substr_count($rendered, 'ha-widget-iframe') !== 1
+            || substr_count($rendered, 'example-campaign/widget-vignette') !== 1
+            || str_contains($rendered, 'Adhérer via Paypal')) {
+            fwrite(STDERR, "Le widget d'adhésion attendu n'est pas rendu correctement.\n");
+            exit(1);
+        }
+    }
+    echo "La copie a déjà été modifiée.\n";
+    exit(0);
+}
+if ($member_old !== 3 || $join_old !== 1 || $form->post_status !== 'publish'
+    || substr_count($join->post_content, $new) !== 1) {
+    fwrite(STDERR, "Le contenu diffère du contenu attendu ; aucune modification.\n");
+    exit(1);
+}
+
+$member_content = str_replace($old, $new, $member->post_content);
+$pattern = '~\s*<!-- wp:stackable/column \{"uniqueId":"example"\} -->.*?<!-- /wp:stackable/column -->~s';
+$join_content = preg_replace($pattern, '', $join->post_content, 1, $removed);
+if ($join_content === null || $removed !== 1 || str_contains($join_content, $old)
+    || !str_contains($join_content, $new)) {
+    fwrite(STDERR, "La colonne PayPal attendue n'a pas été identifiée ; aucune modification.\n");
+    exit(1);
+}
+
+if (getenv('IDESIR_APPLY') !== '1') {
+    echo "Contrôles réussis : trois widgets membres, retrait de la colonne PayPal et brouillon Give.\n";
+    exit(0);
+}
+
+foreach ([[$member, $member_content], [$join, $join_content]] as [$page, $content]) {
+    $result = wp_update_post(wp_slash(['ID' => $page->ID, 'post_content' => $content]), true);
+    if (is_wp_error($result) || !$result) {
+        fwrite(STDERR, "Échec de modification de la page {$page->ID} ; vérifier l'état partiel.\n");
+        exit(1);
+    }
+}
+$result = wp_update_post(['ID' => $form->ID, 'post_status' => 'draft'], true);
+if (is_wp_error($result) || !$result) {
+    fwrite(STDERR, "Échec de mise en brouillon du formulaire Give ; vérifier l'état partiel.\n");
+    exit(1);
+}
+echo "Copie isolée : pages modifiées et ancien formulaire Give en brouillon.\n";

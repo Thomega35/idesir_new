@@ -1,0 +1,58 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+if [[ "$(id -u)" != 0 || "$#" != 5 ]]; then
+    echo "Usage: install-vps-backup.sh SOURCE DISPATCH RECOVERY UNIT PUBLIC_KEY" >&2
+    exit 1
+fi
+
+source_script=/usr/local/libexec/idesir-vps-backup
+dispatcher=/usr/local/libexec/idesir-backup-dispatch
+recovery=/usr/local/libexec/idesir-metabase-recover
+unit=/etc/systemd/system/idesir-metabase-recover.service
+sudoers=/etc/sudoers.d/idesir-vps-backup
+state=/var/lib/idesir-backup
+authorized=/var/lib/example-collect/.ssh/authorized_keys
+
+getent passwd example-collect >/dev/null
+[[ -f "$authorized" ]] || { echo "Clé de supervision introuvable." >&2; exit 1; }
+for target in "$source_script" "$dispatcher" "$recovery" "$unit" "$sudoers" "$state"; do
+    [[ ! -e "$target" ]] || { echo "Élément existant : $target ; installation annulée." >&2; exit 1; }
+done
+ssh-keygen -lf "$5" >/dev/null
+mapfile -t public_lines < "$5"
+[[ "${#public_lines[@]}" == 1 && "${public_lines[0]}" =~ ^ssh-ed25519[[:space:]][A-Za-z0-9+/=]+([[:space:]].*)?$ ]] \
+    || { echo "Clé publique inattendue." >&2; exit 1; }
+visudo -c >/dev/null
+
+install -d -o root -g root -m 700 "$state"
+install -o root -g root -m 755 "$1" "$source_script"
+install -o root -g root -m 755 "$2" "$dispatcher"
+install -o root -g root -m 755 "$3" "$recovery"
+install -o root -g root -m 644 "$4" "$unit"
+
+temp_sudoers=$(mktemp /etc/sudoers.d/.idesir-vps-backup.XXXXXXXX)
+temp_authorized=
+cleanup() {
+    rm -f -- "$temp_sudoers"
+    if [[ -n "$temp_authorized" ]]; then rm -f -- "$temp_authorized"; fi
+}
+trap cleanup EXIT
+printf 'example-collect ALL=(root) NOPASSWD: %s ""\n' "$source_script" > "$temp_sudoers"
+visudo -cf "$temp_sudoers" >/dev/null
+install -o root -g root -m 440 "$temp_sudoers" "$sudoers"
+visudo -c >/dev/null
+systemd-analyze verify "$unit"
+systemctl daemon-reload
+systemctl enable idesir-metabase-recover.service >/dev/null
+
+temp_authorized=$(mktemp /var/lib/example-collect/.ssh/.authorized_keys.XXXXXXXX)
+cat "$authorized" > "$temp_authorized"
+printf '\nrestrict,command="%s" ' "$dispatcher" >> "$temp_authorized"
+cat "$5" >> "$temp_authorized"
+chown root:root "$temp_authorized"
+chmod 644 "$temp_authorized"
+mv -f -- "$temp_authorized" "$authorized"
+temp_authorized=
+echo "Accès de sauvegarde ajouté ; la clé de supervision est inchangée."

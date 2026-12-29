@@ -1,0 +1,67 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = "example-restic:0.19.1"
+
+
+class ResticStreamTest(unittest.TestCase):
+    def test_backup_and_failed_stream_with_container_tools(self):
+        if not shutil.which("docker") or not os.access("/var/run/docker.sock", os.R_OK | os.W_OK):
+            self.skipTest("Docker socket unavailable")
+        image = subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True)
+        if image.returncode:
+            self.skipTest("Existing Restic image unavailable")
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "bin").mkdir()
+            (work / "password").write_bytes(os.urandom(32).hex().encode())
+            (work / ".env").write_text("RESTIC_REPOSITORY=/work/repo\nRESTIC_PASSWORD_FILE=/work/password\n")
+            source = (ROOT / "scripts/backup-vps.sh").read_text()
+            source = source.replace("/var/lib/example-metrics/restic-result-idesir.prom", "/work/metrics.prom")
+            source = source.replace("/tmp/homelab-backup.lock", "/work/local.lock")
+            source = source.replace("/tmp/homelab-backup-nas.lock", "/work/nas.lock")
+            (work / "backup.sh").write_text(source)
+            ssh = work / "bin/ssh"
+            ssh.write_text(
+                '#!/bin/sh\n'
+                'if [ "${TEST_SOURCE_WAIT:-0}" = 1 ]; then sleep 5; touch /work/source-still-running; fi\n'
+                'printf "test archive"\nexit "${TEST_SOURCE_STATUS:-0}"\n'
+            )
+            ssh.chmod(0o755)
+            script = r"""
+set -euo pipefail
+export PATH=/work/bin:$PATH
+restic init > /dev/null
+bash /work/backup.sh > /dev/null
+restic snapshots --json | jq -e 'length == 1 and (.[0].tags | sort) == ["homelab", "idesir-vps"] and .[0].hostname == "example-server"' > /dev/null
+[[ "$(restic dump latest /idesir-vps.tar)" == "test archive" ]]
+if TEST_SOURCE_STATUS=1 bash /work/backup.sh > /dev/null 2>&1; then exit 1; fi
+restic snapshots --json | jq -e 'length == 1' > /dev/null
+grep -Fxq 'homelab_restic_last_run_success{group="idesir"} 0' /work/metrics.prom
+sed 's/-s TERM -k 30 2700/-s TERM -k 1 1/' /work/backup.sh > /work/timeout.sh
+if TEST_SOURCE_WAIT=1 bash /work/timeout.sh > /dev/null 2>&1; then exit 1; fi
+sleep 6
+[[ ! -e /work/source-still-running ]]
+flock -n /work/local.lock true
+flock -n /work/nas.lock true
+restic snapshots --json | jq -e 'length == 1' > /dev/null
+"""
+            result = subprocess.run(
+                ["docker", "run", "--rm", "--network", "none", "--log-driver", "none",
+                 "--mount", f"type=bind,src={work},dst=/work",
+                 "-e", "RESTIC_PASSWORD_FILE=/work/password", "-e", "RESTIC_REPOSITORY=/work/repo",
+                 "-e", "RESTIC_HOST=example-server", "--entrypoint", "bash", IMAGE, "-c", script],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

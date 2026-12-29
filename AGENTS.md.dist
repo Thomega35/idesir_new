@@ -1,0 +1,6 @@
+# Consignes d'administration
+
+- Ne pas versionner les identifiants, données personnelles ou sauvegardes.
+- Tester les changements sur une copie isolée avant toute intervention.
+- Vérifier les sauvegardes et leur restauration avant une opération risquée.
+- Ne pas exposer les interfaces d'administration sans validation explicite.

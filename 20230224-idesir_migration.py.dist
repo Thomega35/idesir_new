@@ -1,0 +1,290 @@
+#####################################################
+#   C'est un script Python lancé depuis le serveur de la nouvelle version du site
+#   Il consulte le tableaur Drive (Lui-même export de l'ancien site)
+#   pour ensuite injecter les données dans le nouveau site
+#####################################################
+
+import mysql.connector
+import numpy as np
+import requests
+import os, io
+
+import pandas as pd #pip install pandas
+from PIL import Image #pip install pillow
+
+######################################## Connexion à la base de données
+
+HOST = os.environ["DB_HOST"]
+USER = os.environ["DB_USER"]
+PASSWORD = os.environ["DB_PASSWORD"]
+DATABASE = os.environ["DB_NAME"]
+
+mydb = mysql.connector.connect(
+  host=HOST,
+  user=USER,
+  password=PASSWORD,
+  database=DATABASE
+)
+
+######################################## Chargement des données du Google Sheet - Comptes
+
+SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
+SHEET_NAME = os.environ["GOOGLE_SHEET_NAME"]
+
+GSHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq?tqx=out:csv&sheet={SHEET_NAME}"
+
+df = pd.read_csv(GSHEET_URL)
+
+######################################## Remplacement des données à remplacer
+
+REPLACE_DICT = {
+    'genre' : {
+        'Homme':'a:1:{i:0;s:5:"Homme";}',
+        'Femme' : 'a:1:{i:0;s:5:"Femme";}',
+        np.nan : 'a:1:{i:0;s:5:"Autre";}'
+    }, 'specialite' : {
+        'Architecture des ordinateurs (ARC, ASE)':'a:1:{i:0;s:39:"Architecture des ordinateurs (ARC, ASE)";}',
+        'Autre':'a:1:{i:0;s:5:"Autre";}',
+        'Domotique (DOMO, TICB)':'a:1:{i:0;s:22:"Domotique (DOMO, TICB)";}',
+        'Imagerie Numérique (IN, INC)':'a:1:{i:0;s:29:"Imagerie Numérique (IN, INC)";}',
+        'Ingénierie pour la Santé (IS, IB)':'a:1:{i:0;s:35:"Ingénierie pour la Santé (IS, IB)";}',
+        'IoT, sécurité et ville intelligente (IoT)':'a:1:{i:0;s:43:"IoT, sécurité et ville intelligente (IoT)";}',
+        'Matériaux (MTX)':'a:1:{i:0;s:16:"Matériaux (MTX)";}',
+        'Systèmes Information (SI, LSI)':'a:1:{i:0;s:31:"Systèmes Information (SI, LSI)";}',
+        'Télécommunications et Réseaux (TR, TST)':'a:1:{i:0;s:42:"Télécommunications et Réseaux (TR, TST)";}',
+        np.nan : 'a:1:{i:0;s:5:"Autre";}'
+    }, 'type' : {
+        'Étudiant·e':'a:1:{i:0;s:12:"Étudiant·e";}',
+        'Étudiant⋅e':'a:1:{i:0;s:12:"Étudiant·e";}',
+        'Ancien·ne étudiant·e':'a:1:{i:0;s:12:"Diplômé·e";}',
+        'Administration ESIR': '',
+        'Autre': '',
+        'Type': '',
+        np.nan : ''
+    }, 'diplome' :{
+        "Diplôme d'Ingénieur de l'ESIR, Spécialité Technologies de l'Information":"Diplôme d’Ingénieur de l’ESIR, Spécialité Technologies de l’Information (A partir de 2016)",
+        "Diplôme d'Ingénieur de l'ESIR, Spécialité Matériaux":"Diplôme d’Ingénieur de l’ESIR, Spécialité Matériaux (A partir de 2014)",
+        "Diplôme d'Ingénieur de l'ESIR, Spécialité Informatique et Télécommunications":"Diplôme d’Ingénieur de l’ESIR, Spécialité Informatique et Télécommunications (Entre 2012 et 2015)",
+        "Diplôme d'Ingénieur en Informatique et en Communication (DIIC)":"Diplôme d’Ingénieur en Informatique et en Communication (DIIC) (Entre 2004 et 2011)",
+        "Diplôme d'ingénieur de l'IFSIC (DIIC)":"Diplôme d’ingénieur de l’IFSIC (DIIC) (Entre 1994 et 2003)",
+        "Magistère Matériaux":"Magistère Matériaux (Entre 1991 et 2013)",
+        np.nan : ''
+    }
+}
+
+df = df.replace(REPLACE_DICT)
+df = df.replace(np.nan,"")
+
+######################################## Application du niveau de droit
+
+def choose_access(line):
+# a:1:{s:19:"um_user-temp-access";b:1;} # Pas encore certifié
+# a:1:{s:18:"um_user-all-access";b:1;} # OK FULL ACCESS
+# a:1:{s:17:"um_user-no-access";b:1;} # Certifié mais pas de droits (Pas de diplome ou pas de cotisation)
+# a:1:{s:18:"um_user-job-access";b:1;} # Job / Administration
+# a:1:{s:22:"um_user-premium-access";b:1;} # OK temporaire
+
+    if 'tudiant' in line.type :
+        return 'a:1:{s:18:"um_user-all-access";b:1;}' # OK FULL ACCESS
+    if line.certifie == 1 :
+        return 'a:1:{s:22:"um_user-premium-access";b:1;}'# OK temporaire
+    else :
+        return 'a:1:{s:19:"um_user-temp-access";b:1;}'  # Pas encore certifié
+
+df['capabilities'] = df.apply(choose_access, axis=1)
+
+
+def elevate(user_id,role) :
+
+
+    url = f"{os.environ['WORDPRESS_URL'].rstrip('/')}/wp-admin/users.php?_wpnonce={os.environ['WORDPRESS_NONCE']}&action=-1&new_role={role}&changeit=Modifier&users%5B%5D={user_id}&action2=-1&new_role2={role}"
+
+    payload={}
+    headers = {"Cookie": os.environ["WORDPRESS_COOKIE"]}
+
+    response = requests.request("GET", url, headers=headers, data=payload)
+    if response.status_code == 200 :
+        print(f"Elevation {user_id} vers {role} : OK")
+    else :
+        print(f"Elevation {user_id} vers {role} : KO 😖")
+
+######################################## Insertion des éléments de base
+
+### Liste des colonnes du tableau source : (Qu'on ne garde pas)
+# id
+# telephone
+# auto-comment
+# composante
+# etablissement
+# ecole
+# sigle
+# parcours
+# option
+
+### Liste des colonnes du tableau source : (Qu'on garde)
+# login
+# password
+# nicename
+# email
+# registered
+# display_name
+# prenom
+# nom
+# promotion
+# type
+# certifie
+# genre
+# societe
+# poste
+# ville
+# pays
+# linkedin
+# description
+# diplome
+# specialite
+# twitter
+# facebook
+# wp_capabilities
+# photo
+
+
+for index, user in df.iterrows() :
+
+    mycursor = mydb.cursor()
+
+    try :
+        print(f"Etudiant : {user.login} / {user.email} ...")
+    except Exception as e :
+        print(f"L'user {user.login} n'a pas d'email ? On l'ignore.")
+        continue
+
+    ################### On vérifie si il est déjà là
+    _SQL = f"SELECT id FROM wp_users WHERE user_login='{user.login}'"
+    mycursor.execute(_SQL)
+
+    answer = mycursor.fetchone()
+    if answer :
+        already_existing_student_id = answer[0]
+        print(f"Etudiant déjà présent [ {user.login} / {already_existing_student_id} ]")
+
+        if already_existing_student_id <= 36 :
+            print("C'est un compte admin, on passe pour éviter les problèmes.")
+            continue
+
+        _SQL = f"UPDATE wp_users SET user_login='{user.login}', user_pass='{user.password}', user_nicename='{user.nicename}', user_email='{user.email}',\
+                user_url='', user_registered='{user.registered}', user_activation_key='', user_status=0, display_name='{user.display_name}'\
+                WHERE ID={already_existing_student_id}"
+
+        #print(f"DEBUG SQL = {_SQL}")
+
+        mycursor.execute(_SQL)
+        mydb.commit()
+
+        NEW_ID = already_existing_student_id
+
+    else :
+        print(f"Nouvel étudiant [{user.login}]")
+        _SQL = "INSERT INTO wp_users (user_login, user_pass, user_nicename, user_email, user_url, user_registered, user_activation_key, user_status, display_name)\
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+        _VALUES=(user.login, user.password, user.nicename, user.email, "", user.registered, "", 0, user.display_name)
+
+        mycursor.execute(_SQL, _VALUES)
+        mydb.commit()
+
+        NEW_ID = mycursor.lastrowid
+
+    ################### Gestion de la photo
+    filename=None
+    filename_with_path=None
+
+    if user.photo and 'http://' in user.photo :
+
+        print(f"Téléchargement de la photo de {user.nicename} : {user.photo}")
+        filename = f"profile_photo.{user.photo.split('.')[-1]}"
+        ### A décommenter pour refaire l'import-export des photos, mais une fois que c'est fait pas besoinde recommencer 10000 fois
+        #filename_with_path = f"/tmp/profil_pics/{NEW_ID}/{filename}"
+        #os.makedirs(os.path.dirname(filename_with_path), exist_ok=True)
+
+        #picture = requests.get(user.photo).content
+
+        #try :
+        #    MAX_SIZE = (720, 720)
+        #    picture_object = Image.open(io.BytesIO(picture))
+        #    picture_object.thumbnail(MAX_SIZE)
+        #    picture_object.save(filename_with_path)
+        #except Exception as e :
+        #    print("WARN : Impossible de redimensionner l'image.")
+        #    open(filename_with_path, "wb").write(requests.get(user.photo).content)
+
+        user.photo = filename
+
+    else : user.photo = ""
+
+
+    ################### Ensuite la table wp_usermeta
+
+    _SQL = f"DELETE FROM wp_usermeta WHERE user_id={NEW_ID}"
+    mycursor.execute(_SQL)
+
+    country_translation = {"Austria" : {"trad": "Autriche"},
+    "Australia" : {"trad": "Australie"},
+    "United States" : {"trad": "États-Unis d’Amérique"},
+    "United Kingdom" : {"trad": "Royaume-Uni"},
+    "Singapore" : {"trad": "Singapour"},
+    "Mauritius" : {"trad": "Île Maurice"},
+    "Netherlands" : {"trad": "Pays-Bas"},
+    "Switzerland" : {"trad": "Suisse"},
+    "Belgium" : {"trad": "Belgique"},
+    "New Zealand" : {"trad": "Nouvelle-Zélande"},
+    "Sweden" : {"trad": "Suède"},
+    "Germany" : {"trad": "Allemagne"},
+    "Norway" : {"trad": "Norvège"},
+    "Ecuador" : {"trad": "Équateur"},
+    "Thailand" : {"trad": "Thaïlande"},
+    "Spain" : {"trad": "Espagne"},
+    "India" : {"trad": "Inde"},
+    "New Caledonia" : {"trad": "Nouvelle Calédonie"}}
+
+
+    infos = [
+        ('wp_user_level', 0 ),
+        ('first_name', user.prenom ),
+        ('last_name', user.nom ),
+        ('description', user.description ),
+        ('full_name', f"{user.prenom} {user.nom}" ),
+        ('facebook', user.facebook ),
+        ('twitter', user.twitter ),
+        ('linkedin', user.linkedin ),
+        ('diplome', user.diplome ),
+        ('type-profil', user.type ),
+        ('country', country_translation[user.pays]['trad'] if country_translation.get(user.pays) else user.pays ),
+        ('dominante', user.specialite ),
+        ('gender', user.genre ),
+        ('poste', user.poste ),
+        ('entreprise', user.societe ),
+        ('ville', user.ville ),
+        ('nickname', user.email ),
+        ('promotion', int(user.promotion) if isinstance(user.promotion, float) else '' ),
+        ('wp_capabilities', user.capabilities),
+        ('account_status', "approved" if user.certifie==1 else "awaiting_admin_review" ),
+        ('profile_photo', user.photo ),
+        ('um_member_directory_data', 'a:5:{s:14:"account_status";s:8:"approved";s:15:"hide_in_members";b:0;s:13:"profile_photo";b:1;s:11:"cover_photo";b:0;s:8:"verified";b:1;}')
+
+    ]
+
+    _SQL = "INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES (%s,%s,%s)"
+    _VALUES= [(NEW_ID, key, value) for key, value in infos ]
+
+    mycursor.executemany(_SQL, _VALUES)
+    mydb.commit()
+    print(f"Nouvel user ajouté : nicename={user.nicename} id={NEW_ID} - {mycursor.rowcount} élèments insérés")
+
+    if 'all' in user.capabilities :
+        elevate(NEW_ID,'um_user-all-access')
+    elif 'premium' in user.capabilities :
+        elevate(NEW_ID,'um_user-premium-access')
+    else :
+        elevate(NEW_ID,'um_user-temp-access')
+
+print("C'est bon ! Tu peux transférer les photos avec cette commande :")
+print("sudo mv /tmp/profil_pics/* /srv/idesir-example/docker/wordpress/wp-content/uploads/ultimatemember/")

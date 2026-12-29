@@ -1,0 +1,40 @@
+# Ne pas activer pendant les tests : ce fichier rend les services accessibles
+# via Traefik et leur permet de sortir sur le réseau de celui-ci.
+services:
+  wordpress:
+    networks: [private, traefik]
+    environment:
+      WORDPRESS_CONFIG_EXTRA: ""
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik-net
+      traefik.http.routers.idesir-wordpress.rule: Host(`${IDESIR_WORDPRESS_HOST:?Définir IDESIR_WORDPRESS_HOST}`)
+      traefik.http.routers.idesir-wordpress.entrypoints: websecure
+      traefik.http.routers.idesir-wordpress.tls: "true"
+      traefik.http.services.idesir-wordpress.loadbalancer.server.port: "80"
+  limesurvey:
+    networks: [private, traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik-net
+      traefik.http.routers.idesir-survey.rule: Host(`${IDESIR_SURVEY_HOST:?Définir IDESIR_SURVEY_HOST}`)
+      traefik.http.routers.idesir-survey.entrypoints: websecure
+      traefik.http.routers.idesir-survey.tls: "true"
+      traefik.http.services.idesir-survey.loadbalancer.server.port: "8080"
+  metabase:
+    networks: [private, traefik]
+    environment:
+      MB_SITE_URL: null
+      MB_REDIRECT_ALL_REQUESTS_TO_HTTPS: null
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik-net
+      traefik.http.routers.idesir-metabase.rule: Host(`${IDESIR_METABASE_HOST:?Définir IDESIR_METABASE_HOST}`)
+      traefik.http.routers.idesir-metabase.entrypoints: websecure
+      traefik.http.routers.idesir-metabase.tls: "true"
+      traefik.http.services.idesir-metabase.loadbalancer.server.port: "3000"
+
+networks:
+  traefik:
+    name: traefik-net
+    external: true

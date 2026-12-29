@@ -1,0 +1,345 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Hello ! Mon rôle à moi c'est de prendre les données de ce tableau et d'aller les balancer dans la base dédiée à Metabase
+//  Il y a donc plusieurs tâches :
+//    - Parser les tableurs pour récupérer les données
+//    - Bidouiller / nettoyer les données pour en faire des trucs exploitables
+//    - Se connecter à la base Metabase et créer / mettre à jour les colonnes
+//    - Insérer ou mettre à jour les données existantes
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const format_sheet_name = "FORMATS" // Nom de la feuille qui contient la liste des formats par défaut
+const ignored_sheets = ["FORMATS", "HELLO", "DATA"]
+
+function requiredConfig(name) {
+  const value = PropertiesService.getScriptProperties().getProperty(name);
+  if (!value) throw new Error(`Configuration manquante : ${name}`);
+  return value;
+}
+
+const bdd_host = requiredConfig('DB_HOST');
+const bdd_port = requiredConfig('DB_PORT');
+const bdd_name = requiredConfig('DB_NAME');
+const bdd_user = requiredConfig('DB_USER');
+const bdd_password = requiredConfig('DB_PASSWORD');
+const bdd_table_name = requiredConfig('DB_TABLE_NAME');
+
+const bdd_url = `jdbc:mysql://${bdd_host}:${bdd_port}/${bdd_name}`
+
+var conn
+var stmt
+
+var answers_sheets = [] // Liste des feuilles contenant des réponses
+var columns = {}
+
+function updateMETABASE() {
+  // 0 - Vérifier la connexion à la base de données
+  init_bdd()
+  // 1 - Récupérer la liste des feuilles de réponse
+  setAnswers_sheets()
+  // 2 - Parser les premières lignes des feuilles pour établir la liste des colonnes avec les types associés
+  setColumnsTypes()
+  // 3 - Écrire le SQL permettant de créer la table et/ou les colonnes
+  updateBDDColumns()
+  // 4 - Parser toutes les réponses pour les insérer en base
+  insert_or_update_on_all_answers()
+  // 5- Fermer proprement la connexion à la base
+  close_bdd()
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////
+//  Parse toutes les réponses pour les insérer en base de données
+//////////////////////////////////////////////////////////////////////////////////////////////
+function insert_or_update_on_all_answers(){
+  answers_sheets.forEach(function(sheet, index) {
+    var sheet_name = sheet.getName()
+    var nb_columns = sheet.getLastColumn()
+    var nb_rows = sheet.getLastRow()
+    var all_rows = sheet.getRange(1, 1, nb_rows, nb_columns ).getValues() // row, column, numRows, numCols
+
+    console.log("sheet_name:",sheet_name," nb_columns:",nb_columns," nb_rows:",nb_rows)
+
+    // C'est parti, pour chaque ligne, après les premières lignes de merde
+    for (var row_index = 4; row_index < nb_rows; row_index++) {
+
+      var this_row_columns_names = []
+      var this_row_columns_values = []
+
+      // Pour chaque colonne
+      for (var column_index = 0; column_index < nb_columns; column_index++) {
+
+        var this_column_name = all_rows[1][column_index]
+        var this_column_value = all_rows[row_index][column_index]
+
+
+        if ( this_column_name!="" && this_column_value!=""  ) {
+
+          var this_row_columns_value = formatThis(this_column_name, this_column_value)
+          if(this_row_columns_value!=null) {
+            this_row_columns_names.push(this_column_name)
+            this_row_columns_values.push( this_row_columns_value )
+          }
+        }
+      }
+
+      if (this_row_columns_names.length > 0) {
+
+        // Bidouille pour avoir des ID vraiments uniques (Sinon ça se recouvre d'année en année)
+        //this_row_columns_names, this_row_columns_values = correctID(this_row_columns_names, this_row_columns_values)
+
+        var sql_columns_names = `${this_row_columns_names.join(', ')}`
+        var sql_columns_values = `${this_row_columns_values.join(', ')}`
+
+        var update_columns = []
+        for (let i = 0; i < Math.min(this_row_columns_names.length, this_row_columns_values.length); i++) {
+          update_columns.push( ` ${this_row_columns_names[i]} = ${sql_columns_values[i]} ` )
+        }
+        var sql_columns_updates = `( ${this_row_columns_values.join(', ')} )`
+
+        var SQL = `INSERT INTO ${bdd_table_name}(${sql_columns_names}) VALUES (${sql_columns_values});`// ON DUPLICATE KEY UPDATE ${sql_columns_updates});`
+
+        try {
+          stmt.executeUpdate(SQL)
+        }
+        catch (error) {
+          console.warn("Erreur sur cette requête : ",SQL," // Erreur : ",error)
+          throw error
+        }
+      }
+    }
+  })
+}
+
+
+//////////////////////////////////////////////////////////////////////////////////////////////
+//  Récupère la liste des feuilles de réponse
+//////////////////////////////////////////////////////////////////////////////////////////////
+function setAnswers_sheets(){
+  var sheets = SpreadsheetApp.getActiveSpreadsheet().getSheets();
+  sheets.forEach(function(sheet, index) {
+    if ( ignored_sheets.includes( sheet.getName() ) ) { return }
+    answers_sheets.push(sheet)
+  })
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Parser les premières lignes des feuilles pour établir la liste des colonnes avec les types associés
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function setColumnsTypes(){
+  answers_sheets.forEach(function(sheet, index) {
+    var sheet_name = sheet.getName()
+    var nb_columns = sheet.getLastColumn()
+    var first_rows = sheet.getRange(1, 1, 4, nb_columns ).getValues() // row, column, numRows, numCols
+
+    for (var col_index = 0; col_index < nb_columns; col_index++) {
+      column_name = first_rows[1][col_index]
+      column_type = first_rows[2][col_index]
+      column_format = first_rows[3][col_index]
+
+      if ( column_name != "" && column_type != "" ){
+        // On a une colonne qui a été complétée
+        columns[column_name] = {'type' : column_type, 'name' : column_name, 'format' : column_format}
+        try {
+          columns[column_name]['SQL'] = getSQL(columns[column_name])
+        } catch (error) {
+          console.error(`column_name=${column_name} // sheet_name=${sheet_name}`)
+
+        }
+      }
+    }
+  })
+  console.log("%j", columns);
+}
+
+function getSQL(data) {
+    //////////////////////////////////////////////////////////////////////////////////////////////
+    //  Déterminer le type de colonne au format SQL en fonction de la colonne TYPE
+    //////////////////////////////////////////////////////////////////////////////////////////////
+    switch (data.type) {
+      case 'INT(255)':
+      case 'CHAR(255)':
+      case 'LONGTEXT':
+      case 'BIGINT(255)':
+      case 'BOOL':
+      case 'TIMESTAMP':
+        return data.name +" "+data.type
+      case 'YEAR':
+        return data.name +" TIMESTAMP"
+      default:
+        console.warn("Désolé, je sais pas traiter ce type : "+data.type);
+        return false
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Ici c'est important, on formate les données dans un format qui correspond bien à ce MySQL / Metabase attend.
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function formatThis(this_column_name, this_column_value){
+
+  try {
+    this_type = columns[this_column_name].type
+    this_format = columns[this_column_name].format
+  }
+  catch (error) {
+    console.error(`formatThis(this_column_name=${this_column_name}, this_column_value=${this_column_value})`)
+    throw error
+  }
+
+    switch (this_type) {
+
+        case 'INT(255)':
+        case 'BIGINT(255)':
+            var toInt = parseInt(this_column_value);
+            if (isNaN(toInt)) {
+                console.warn("Impossible de transformer cette valeur en INT : ",this_column_value);
+                return null
+            }
+            return toInt
+        case 'YEAR' :
+          year = parseInt(this_column_value);
+          if (isNaN(year)) {
+              console.warn("Impossible de transformer cette valeur en ANNÉE : ",this_column_value);
+              return null
+          }
+          //return `STR_TO_DATE('${year}-01-01 12:00:00','%Y-%m-%d %H:%i:%s')`
+          return `'${year}-01-01 12:00:00'`
+        case 'LONGTEXT':
+        case 'CHAR(255)':
+            return `"${String(this_column_value).replace('"','').replace('"','').replace(/"/g, '').replace(/(?:\r\n|\r|\n)/g, ' ')}"`
+        case 'BOOL' :
+            return toBoolean(this_column_value)
+        default:
+            console.warn("Je ne connais pas le type de cette colonne : ",this_column_name,"(",this_type,")")
+            return null
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  S'occupe particulièrement de la transformation en booléen
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function toBoolean(value){
+    switch (value) {
+
+        case 1:
+        case 'oui':
+        case 'Oui':
+        case 'true':
+        case 'True':
+        case 'vrai':
+        case 'Vrai':
+            return 1
+        case 0:
+        case 'non':
+        case 'Non':
+        case 'faux':
+        case 'Faux':
+        case 'false':
+        case 'False':
+            return 0
+        default :
+            console.warn("Impossible de déduire un booléan de cette valeur : ",value)
+            return null
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Prend en paramètre la liste de nom de colonnes et les valeurs pour changer la valeur de id
+//  Merci ChatGPT
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function correctID(names, values) {
+  // On récupère les index des noms 'id' et 'prout'
+  const indexId = names.indexOf('id');
+  const indexYear = names.indexOf('annee_enquete');
+
+  // Si les noms ne sont pas dans la liste, on retourne false
+  if (indexId === -1 || indexYear === -1) {
+    throw new Error('Il faut une colonne annee_enquete et une colonne id DANS TOUS LES ONGLETS');
+  }
+
+  // On calcule la nouvelle valeur du numéro associé à 'id'
+  const old_id = values[indexId]
+  const year = values[indexYear]
+  const newID = parseInt(`${old_id}${year}`);
+
+  // On modifie le numéro associé à 'id' avec la nouvelle valeur
+  values[indexId] = newID;
+  console.log(`old_id=${old_id}, year=${year},newID=${newID}` )
+
+  return names, values
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Ouvre et ferme la connexion à la BDD
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function init_bdd(){
+    conn = Jdbc.getConnection(bdd_url, bdd_user, bdd_password);
+    stmt = conn.createStatement();
+}
+
+function close_bdd(){
+    stmt.close();
+    conn.close();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Vérifie et corrige la table sur laquelle on souhaite travailler
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function updateBDDColumns(){
+  createTable()
+  addColumns()
+}
+
+function createTable(){
+
+  var results = stmt.executeQuery("SHOW TABLES LIKE '"+ bdd_table_name +"';");
+  if ( results.next() ){
+      console.log("La table "+bdd_table_name+" est bien déjà là.")
+  }  else {
+      console.warn("La table "+bdd_table_name+" n'est pas là il faut la créer.")
+      SQL = `CREATE TABLE ${bdd_table_name}(id BIGINT(255) PRIMARY KEY)`
+      stmt.executeUpdate(SQL)
+      console.log(SQL)
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//  Ajoute les colonnes dans la base
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+function addColumns(){
+
+  // Ce qu'on va faire dans un premier temps c'est tout dropper pour repartir au propre.
+  console.log("On vide la table "+bdd_table_name+".")
+  stmt.executeUpdate("DELETE FROM "+bdd_table_name+";");
+
+  // Ensuite on balance les colonnes
+  var meta = stmt.executeQuery(`SELECT * FROM ${bdd_table_name} LIMIT 0`).getMetaData();
+  var columnCount = meta.getColumnCount();
+  var drop_instructions = [];
+  for (var i = 1; i <= columnCount; i++) {
+    var column_name = meta.getColumnName(i)
+    if ( column_name != 'id') { drop_instructions.push(`DROP COLUMN ${column_name}`); }
+  }
+  if ( drop_instructions.length>0 ){
+    console.log("On balance toutes les colonnes de la table "+bdd_table_name+".")
+    var SQL = `ALTER TABLE ${bdd_table_name} ${drop_instructions.join(', ')} ;`
+    console.log(SQL)
+    stmt.executeUpdate(SQL)
+  } else {
+    console.log("Aucune colonne à supprimer.")
+  }
+
+  // Et on créer les nouvelles
+  var add_instructions = [];
+  for (var column in columns) {
+    var add_instruction = `ADD COLUMN ${columns[column]['SQL']}`
+    if ( column !== 'id') { add_instructions.push(add_instruction); }
+  }
+
+  if (add_instructions.length>0) {
+    console.log("On ajoute les nouvelles colonnes sur la table "+bdd_table_name+".")
+    SQL=`ALTER TABLE ${bdd_table_name} ${add_instructions.join(', ')} ;`
+    console.log(SQL)
+    stmt.executeUpdate(SQL)
+  } else {
+    console.warn("Pas de nouvelles colonnes ?!")
+  }
+}

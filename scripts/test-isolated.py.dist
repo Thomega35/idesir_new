@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Vérifications non destructives de l'installation Compose isolée."""
+
+import ipaddress
+import json
+from pathlib import Path
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+
+PROJECT = "idesir"
+NETWORK = "idesir_private"
+SERVICES = ("wordpress", "wordpress_bdd", "limesurvey", "limesurvey_bdd", "metabase", "metabase_bdd")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def docker(*args):
+    result = subprocess.run(
+        ["docker", *args], check=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    return result.stdout
+
+
+def inspect(kind, name):
+    data = json.loads(docker(kind, "inspect", name))
+    if len(data) != 1:
+        raise ValueError(f"{kind} {name} introuvable")
+    return data[0]
+
+
+def validated_services(network, containers):
+    if not network.get("Internal") or network.get("Name") != NETWORK:
+        raise ValueError("Le réseau de test attendu n'est pas interne.")
+    subnets = [ipaddress.ip_network(c["Subnet"]) for c in network["IPAM"]["Config"] if c.get("Subnet")]
+    result = {}
+    for service in SERVICES:
+        container = containers[service]
+        labels = container["Config"].get("Labels") or {}
+        networks = container["NetworkSettings"].get("Networks") or {}
+        if labels.get("com.docker.compose.project") != PROJECT or labels.get("com.docker.compose.service") != service:
+            raise ValueError(f"Conteneur inattendu pour {service}.")
+        if container["State"].get("Status") != "running" or set(networks) != {NETWORK}:
+            raise ValueError(f"{service} n'est pas actif exclusivement sur le réseau isolé.")
+        if container["HostConfig"].get("PortBindings"):
+            raise ValueError(f"{service} publie un port : test annulé.")
+        address = ipaddress.ip_address(networks[NETWORK]["IPAddress"])
+        if not address.is_private or not any(address in subnet for subnet in subnets):
+            raise ValueError(f"Adresse réseau inattendue pour {service}.")
+        result[service] = str(address)
+    return result
+
+
+def get(opener, ip, port, path, host):
+    req = urllib.request.Request(
+        f"http://{ip}:{port}{path}",
+        headers={"Host": host, "Cache-Control": "no-cache"},
+        method="GET",
+    )
+    try:
+        with opener.open(req, timeout=30) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        raise ValueError(f"HTTP {error.code} pour {path} (redirection non suivie)") from error
+
+
+def check_page(opener, ip, port, host, path, markers):
+    status, content = get(opener, ip, port, path, host)
+    if status != 200 or not all(marker.lower() in content.lower() for marker in markers):
+        raise ValueError(f"Contenu inattendu pour {path}")
+    print(f"OK : {host}{path}", flush=True)
+
+
+def check_helloasso():
+    script = Path(__file__).with_name("test-helloasso-adhesion.php").read_text()
+    try:
+        result = subprocess.run(
+            ["docker", "exec", "-i", "-e", "IDESIR_APPLY=0", f"{PROJECT}-wordpress-1",
+             "php", "-d", "memory_limit=512M"],
+            input=script, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Vérification HelloAsso échouée (PHP : code {error.returncode}).") from error
+    if result.stdout.strip() != "La copie a déjà été modifiée.":
+        raise ValueError("La configuration HelloAsso attendue n'est pas appliquée sur la copie.")
+    print("OK : contenu des pages d'adhésion HelloAsso et ancien formulaire Give", flush=True)
+
+
+def main():
+    network = inspect("network", NETWORK)
+    containers = {
+        service: inspect("container", f"{PROJECT}-{service}-1")
+        for service in SERVICES
+    }
+    addresses = validated_services(network, containers)
+    print("OK : réseau isolé, aucun port publié", flush=True)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    check_page(opener, addresses["wordpress"], 80, "127.0.0.1:18081", "/", [b"<html"])
+    check_page(opener, addresses["wordpress"], 80, "127.0.0.1:18081", "/wp-login.php", [b"<form"])
+    check_page(
+        opener, addresses["wordpress"], 80, "127.0.0.1:18081",
+        "/association/example-join/", [b"Comment adh", b"Se connecter pour adh"],
+    )
+    check_page(opener, addresses["limesurvey"], 8080, "127.0.0.1:18082", "/", [b"<html"])
+    check_page(
+        opener, addresses["limesurvey"], 8080, "127.0.0.1:18082",
+        "/index.php/admin/authentication/sa/login", [b"<form"],
+    )
+    check_page(opener, addresses["metabase"], 3000, "127.0.0.1:18083", "/", [b"<html"])
+    status, content = get(opener, addresses["metabase"], 3000, "/api/health", "127.0.0.1:18083")
+    if status != 200 or json.loads(content).get("status") != "ok":
+        raise ValueError("Metabase n'est pas prêt.")
+    status, content = get(opener, addresses["metabase"], 3000, "/api/session/properties", "127.0.0.1:18083")
+    properties = json.loads(content)
+    if status != 200 or properties.get("setup-token") or properties.get("site-url") != "http://127.0.0.1:18083":
+        raise ValueError("Configuration Metabase restaurée ou URL de test inattendue.")
+    print("OK : santé et configuration Metabase", flush=True)
+
+    for service in ("wordpress_bdd", "limesurvey_bdd", "metabase_bdd"):
+        command = (
+            'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; '
+            'exec mysql -uroot --batch --skip-column-names "$MYSQL_DATABASE" -e "SELECT 1"'
+        )
+        if docker("exec", f"{PROJECT}-{service}-1", "sh", "-c", command).strip() != "1":
+            raise ValueError(f"Base {service} non disponible.")
+        print(f"OK : base {service}", flush=True)
+
+    clients = {
+        "wordpress": (
+            '$db = new mysqli(getenv("WORDPRESS_DB_HOST"), getenv("WORDPRESS_DB_USER"), '
+            'getenv("WORDPRESS_DB_PASSWORD"), getenv("WORDPRESS_DB_NAME"));'
+        ),
+        "limesurvey": (
+            '$db = new PDO("mysql:host=".getenv("DB_HOST").";dbname=".getenv("DB_NAME"), '
+            'getenv("DB_USERNAME"), getenv("DB_PASSWORD"));'
+        ),
+    }
+    for service, connect in clients.items():
+        code = f'try {{ {connect} echo "OK"; }} catch (Throwable $e) {{ exit(1); }}'
+        if docker("exec", f"{PROJECT}-{service}-1", "php", "-r", code).strip() != "OK":
+            raise ValueError(f"Connexion applicative {service} indisponible.")
+        print(f"OK : connexion applicative {service}", flush=True)
+
+    check_helloasso()
+    print("Non couverts : authentification, paiements, webhook, réponses et tableaux.", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (subprocess.CalledProcessError, urllib.error.URLError, OSError, ValueError, KeyError) as error:
+        print(f"ÉCHEC : {error}", file=sys.stderr)
+        sys.exit(1)

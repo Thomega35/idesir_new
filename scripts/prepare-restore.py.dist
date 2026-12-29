@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Prepare an isolated restore from the 27 December VPS backup format."""
+
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+DATABASES = {
+    "wordpress": ("wordpress_bdd", {"wp"}),
+    "limesurvey": ("limesurvey_bdd", {"ls"}),
+    "metabase": ("metabase_bdd", {"idesir", "example_metabase_cache"}),
+}
+WP_VOLUME = "example-wordpress-volume"
+MARKER = re.compile(rb"^-- Current Database: `([^`]+)`")
+
+
+def extract_dump(source, target, databases):
+    seen = set()
+    include = True
+    completed = False
+    with gzip.open(source, "rb") as src, gzip.open(target, "wb") as dst:
+        for line in src:
+            match = MARKER.match(line)
+            if match:
+                database = match.group(1).decode("utf-8")
+                include = database in databases
+                if include:
+                    seen.add(database)
+            if line.startswith(b"-- Dump completed on "):
+                completed = True
+            if include or line.startswith(b"-- Dump completed on "):
+                dst.write(line)
+    if seen != databases:
+        raise ValueError(f"Missing databases in {source.name}: {sorted(databases - seen)}")
+    if not completed:
+        raise ValueError(f"Dump completion marker missing in {source.name}")
+    # The MySQL entrypoint drops privileges before reading the initialization file.
+    # Parent directories remain private to the host user.
+    target.chmod(0o644)
+
+
+def write_env(target, entries, keys):
+    lines = []
+    for key in keys:
+        value = entries.get(key)
+        if value is None or "\n" in value or "\r" in value:
+            raise ValueError(f"Missing or invalid {key} in {target.name}")
+        lines.append(f"{key}={value}\n")
+    target.write_text("".join(lines), encoding="utf-8")
+    target.chmod(0o600)
+
+
+def run_tar(archive, target, *members):
+    subprocess.run(
+        ["tar", "-xzf", str(archive), "--no-same-owner", "--no-same-permissions",
+         "-C", str(target), *members],
+        check=True,
+    )
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit("Usage: prepare-restore.py BACKUP_DIR NEW_PRIVATE_DATA_DIR")
+    backup = Path(sys.argv[1]).resolve(strict=True)
+    target = Path(sys.argv[2]).absolute()
+    if target.exists() or target.is_symlink():
+        raise SystemExit(f"Destination already exists: {target}; refusing to overwrite it")
+    required = [
+        "docker-container-inspect.json", "racine.tar.gz", "wordpress-wp-content.tar.gz",
+        "limesurvey-conteneur.tar.gz", "metabase-h2.mv.db.gz",
+        *(f"{name}.sql.gz" for name, _ in DATABASES.values()),
+    ]
+    for filename in required:
+        if not (backup / filename).is_file():
+            raise FileNotFoundError(backup / filename)
+
+    with (backup / "docker-container-inspect.json").open(encoding="utf-8") as file:
+        containers = json.load(file)
+    envs = {
+        container["Name"].lstrip("/"): dict(
+            item.split("=", 1) for item in container["Config"]["Env"] if "=" in item
+        )
+        for container in containers
+    }
+
+    target.mkdir(mode=0o700)
+    for directory in ("env", "mysql", "wordpress", "limesurvey", "metabase", "extract"):
+        (target / directory).mkdir(mode=0o700)
+    for app, (container, databases) in DATABASES.items():
+        write_env(
+            target / "env" / f"{container}.env", envs[container],
+            ("MYSQL_ROOT_PASSWORD", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD"),
+        )
+        print(f"Preparing {app} database", flush=True)
+        extract_dump(backup / f"{container}.sql.gz", target / "mysql" / f"{app}.sql.gz", databases)
+
+    write_env(
+        target / "env" / "wordpress.env", envs["wordpress"],
+        ("WORDPRESS_DB_HOST", "WORDPRESS_DB_USER", "WORDPRESS_DB_PASSWORD", "WORDPRESS_DB_NAME"),
+    )
+    write_env(
+        target / "env" / "limesurvey.env", envs["limesurvey"],
+        ("DB_TYPE", "DB_HOST", "DB_NAME", "DB_USERNAME", "DB_PASSWORD",
+         "ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_NAME", "ADMIN_EMAIL"),
+    )
+
+    print("Extracting WordPress and Metabase files", flush=True)
+    staging = target / "extract"
+    wp_path = Path("var/lib/docker/volumes") / WP_VOLUME / "_data"
+    root_wp = Path("srv/idesir-example/docker/wordpress")
+    root_mb = Path("srv/idesir-example/docker/metabase")
+    run_tar(
+        backup / "racine.tar.gz", staging,
+        f"./{wp_path}", f"./{root_wp}/.htaccess", f"./{root_mb}",
+    )
+    (staging / wp_path).rename(target / "wordpress" / "html")
+    (staging / root_wp / ".htaccess").rename(target / "wordpress" / ".htaccess")
+    for path in (staging / root_mb).iterdir():
+        path.rename(target / "metabase" / path.name)
+
+    wp_content = target / "wordpress" / "wp-content"
+    wp_content.mkdir(mode=0o700)
+    run_tar(backup / "wordpress-wp-content.tar.gz", wp_content)
+
+    lime = target / "limesurvey" / "html"
+    lime.mkdir(mode=0o700)
+    run_tar(backup / "limesurvey-conteneur.tar.gz", staging, "var/www/html")
+    lime.rmdir()
+    (staging / "var/www/html").rename(lime)
+
+    with gzip.open(backup / "metabase-h2.mv.db.gz", "rb") as src:
+        with (target / "metabase" / "metabase.db.mv.db").open("wb") as dst:
+            while block := src.read(1024 * 1024):
+                dst.write(block)
+
+    for path in (staging / wp_path.parent, staging / root_wp, staging / root_mb,
+                 staging / "var/www", staging / "var", staging / "srv/idesir-example/docker",
+                 staging / "srv/idesir-example", staging / "home", staging / "var/lib/docker/volumes",
+                 staging / "var/lib/docker", staging / "var/lib", staging / "var", staging):
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+    print("Data prepared. Set container ownership before starting services.", flush=True)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()

@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Tester les scripts Google Apps Script
+        run: |
+          node --check < gsheets_to_metabase.js.dist
+          node --check < wordpress_to_sheet.js.dist
+          node --test tests/test_apps_script.js
+
+      - name: Tester les scripts Python isolés
+        run: |
+          python3 -c "import ast, pathlib; ast.parse(pathlib.Path('20230224-idesir_migration.py.dist').read_text())"
+          python3 -c "import ast, json, pathlib; notebook = json.loads(pathlib.Path('access.ipynb.dist').read_text()); [ast.parse(''.join(cell['source'])) for cell in notebook['cells'] if cell['cell_type'] == 'code']"
+          mkdir -p "$RUNNER_TEMP/idesir-dist/scripts" "$RUNNER_TEMP/idesir-dist/tests"
+          for file in scripts/*.dist; do
+            cp "$file" "$RUNNER_TEMP/idesir-dist/scripts/$(basename "${file%.dist}")"
+          done
+          cp scripts/idesir-metabase-recover.service scripts/vps-backup-dispatch.sh \
+            scripts/vps-metabase-recover.sh scripts/vps-metrics.sh "$RUNNER_TEMP/idesir-dist/scripts/"
+          for file in tests/*.py.dist; do
+            cp "$file" "$RUNNER_TEMP/idesir-dist/tests/$(basename "${file%.dist}")"
+          done
+          cp tests/test_isolated_checks.py tests/test_prepare_restore.py "$RUNNER_TEMP/idesir-dist/tests/"
+          cd "$RUNNER_TEMP/idesir-dist"
+          PYTHONPATH=tests python3 -m unittest -v test_vps_backup test_isolated_checks test_prepare_restore
+
+      - name: Tester les notifications WordPress
+        run: |
+          php -l functions.php.dist
+          php -l themes/members-grid.php.dist
+          php -l scripts/test-helloasso-adhesion.php.dist
+          php -l wordpress/mu-plugins/idesir-notifications.php
+          php -l tests/test_notifications.php
+          php tests/test_notifications.php
+
+      - name: Vérifier la syntaxe shell
+        run: |
+          bash -n bascules_fin_annee.sh
+          for file in scripts/*.sh.dist scripts/vps-backup-dispatch.sh \
+            scripts/vps-metabase-recover.sh scripts/vps-metrics.sh; do
+            bash -n "$file"
+          done
+
+      - name: Vérifier les modèles Compose
+        env:
+          IDESIR_DATA_DIR: ${{ runner.temp }}/idesir-dist/data
+          IDESIR_MYSQL_IMAGE: example.invalid/test/mysql:ci
+          IDESIR_WORDPRESS_IMAGE: example.invalid/test/wordpress:ci
+          IDESIR_LIMESURVEY_IMAGE: example.invalid/test/limesurvey:ci
+          IDESIR_METABASE_IMAGE: example.invalid/test/metabase:ci
+        run: |
+          mkdir -p "$IDESIR_DATA_DIR/env"
+          touch "$IDESIR_DATA_DIR/env/"{wordpress_bdd,wordpress,limesurvey_bdd,limesurvey,metabase_bdd}.env
+          docker compose --env-file .env.dist -f compose.yaml config --quiet
+          docker compose --env-file .env.dist -f compose.yaml -f compose.traefik.yaml config --quiet
+          docker compose --env-file .env.dist -f compose.yaml config --format json | python3 -c '
+          import json, os, sys
+          services = json.load(sys.stdin)["services"]
+          expected = {
+              "wordpress_bdd": "IDESIR_MYSQL_IMAGE",
+              "limesurvey_bdd": "IDESIR_MYSQL_IMAGE",
+              "metabase_bdd": "IDESIR_MYSQL_IMAGE",
+              "wordpress": "IDESIR_WORDPRESS_IMAGE",
+              "limesurvey": "IDESIR_LIMESURVEY_IMAGE",
+              "metabase": "IDESIR_METABASE_IMAGE",
+          }
+          for service, variable in expected.items():
+              assert services[service]["image"] == os.environ[variable], service
+          '

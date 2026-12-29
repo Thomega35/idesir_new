@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ] || [ "$#" -ne 2 ]; then
+    echo "Usage: sudo install-vps-collector.sh METRICS_SCRIPT PUBLIC_KEY" >&2
+    exit 1
+fi
+
+account=example-collect
+home=/var/lib/example-collect
+command=/usr/local/libexec/example-collector
+sshd_config=/etc/ssh/sshd_config.d/91-example-collect.conf
+
+if getent passwd "$account" >/dev/null || [ -e "$home" ] || [ -e "$command" ] || [ -e "$sshd_config" ]; then
+    echo "Un élément existe déjà ; installation annulée." >&2
+    exit 1
+fi
+ssh-keygen -lf "$2" >/dev/null
+sshd -t
+useradd --no-create-home --home-dir "$home" --shell /bin/sh "$account"
+install -d -o root -g root -m 755 "$home" "$home/.ssh" /usr/local/libexec
+install -o root -g root -m 755 "$1" "$command"
+{
+    printf 'restrict,command="%s" ' "$command"
+    cat "$2"
+} > "$home/.ssh/authorized_keys"
+chown root:root "$home/.ssh/authorized_keys"
+chmod 644 "$home/.ssh/authorized_keys"
+printf 'AllowUsers %s\n' "$account" > "$sshd_config"
+chmod 644 "$sshd_config"
+if ! sshd -t || ! sshd -T | grep -Fxq 'allowusers example-admin' \
+    || ! sshd -T | grep -Fxq 'allowusers example-admin-2' \
+    || ! sshd -T | grep -Fxq "allowusers $account"; then
+    rm -f -- "$sshd_config"
+    echo "Validation SSH échouée ; configuration SSH retirée, compte à examiner." >&2
+    exit 1
+fi
+if ! systemctl reload ssh; then
+    rm -f -- "$sshd_config"
+    echo "Rechargement SSH échoué ; configuration SSH retirée, compte à examiner." >&2
+    exit 1
+fi
+echo "Compte de collecte installé ; seules les métriques sont autorisées."

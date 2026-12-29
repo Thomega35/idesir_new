@@ -1,0 +1,472 @@
+<?php
+/* SPDX-License-Identifier: CC-BY-SA-4.0 */
+
+/****************************************************************
+ *  Fichier à déposer dans le dossier du thème child du site
+ ****************************************************************/
+
+if (! defined('WP_DEBUG')) {
+        die( 'Direct access forbidden.' );
+}
+
+add_theme_support( 'align-wide' );
+
+add_action( 'wp_enqueue_scripts', function () {
+        wp_enqueue_style( 'parent-style', get_template_directory_uri() . '/style.css' );
+});
+
+/****************************************************************
+ *  Se déclenchera à chaque fois qu'un don changera de status
+ ****************************************************************/
+function register_cotisation( $donation_id, $new_status, $old_status ) {
+
+    // META du don
+    $meta = give_get_meta( $donation_id );
+    $form_id = $meta["_give_payment_form_id"][0];
+    $donor_id = $meta["_give_payment_donor_id"][0];
+    $donor_email = $meta["_give_payment_donor_email"][0];
+    $user = get_user_by( 'email', $donor_email );
+    $user_id = $user->data->ID;
+
+    update_user_meta( $user_id, 'has_paid_cotisation', $new_status );
+    update_user_meta( $user_id, 'has_paid_cotisation_formid', $form_id );
+    update_if_has_paid_cotisation( none, $user_id, none, none );
+}
+add_action( 'give_update_payment_status', 'register_cotisation', 50, 3 );
+
+// user_has_role : Meathanjay, https://stackoverflow.com/a/36721167
+// Licence CC BY-SA 4.0 : https://creativecommons.org/licenses/by-sa/4.0/
+function user_has_role($user_id, $role_name)
+{
+    $user_meta = get_userdata($user_id);
+    $user_roles = $user_meta->roles;
+    return in_array($role_name, $user_roles);
+}
+
+/****************************************************************
+ *  Se déclenchera à chaque fois qu'un user est modifié
+ ****************************************************************/
+function update_if_has_paid_cotisation( $meta_id, $user_id, $meta_key, $_meta_value ) {
+
+    $user_roles = get_userdata( $user_id )->roles;
+
+    if (in_array($meta_key, array("first_name", "last_name", "description", "facebook", "twitter", "linkedin", "diplome", "type-profil", "country", "dominante", "gender", "poste", "entreprise", "ville", "nickname", "promotion", "wp_capabilities", "profile_photo", "instagram", "pinterest", "wordpress", "github", "medium", "youtube", "vimeo", "tiktok"))) {
+        update_user_meta( $user_id, 'idesir_last_update', date('YmdHis') );
+    }
+
+    //$user_role = get_userdata( $user_id )->roles[0];
+    $user_has_paid = get_user_meta( $user_id, "has_paid_cotisation", TRUE);
+
+    if ( user_has_role($user_id, 'um_user-premium-access') || user_has_role($user_id, 'um_user-lim-access') ) { //Si il est dans un des deux status prêt à devenir adhérent ...
+        if ( $user_has_paid === "publish" OR  $user_has_paid === "hello_asso" ) { // ... et qu'il a payé
+            $user = new WP_User( $user_id );
+            $user->set_role( 'um_user-all-access' );
+        }
+    }
+}
+add_action( 'updated_user_meta', 'update_if_has_paid_cotisation',50, 4);
+
+/****************************************************************************
+ *  Se déclenche quand on affiche le shortcode "idesir_adherents_counter"
+ ****************************************************************************/
+function idesir_adherents_counter_shortcode() {
+        $nombre_utilisateurs = count_users();
+    return $nombre_utilisateurs['avail_roles']['um_user-all-access'];
+}
+add_shortcode('idesir_adherents_counter', 'idesir_adherents_counter_shortcode');
+
+/****************************************************************************
+ *  Se déclenche quand on affiche le shortcode "idesir_users_counter"
+ ****************************************************************************/
+function idesir_users_counter_shortcode() {
+        $nombre_utilisateurs = count_users();
+        return $nombre_utilisateurs['total_users'];
+}
+add_shortcode('idesir_users_counter', 'idesir_users_counter_shortcode');
+
+
+
+/****************************************************************************
+ *  Se déclenche quand on affiche le shortcode "idesir_adherents_counter"
+ ****************************************************************************/
+function idesir_paid_adherents_counter_shortcode() {
+    // Récupère tous les utilisateurs
+    $args = array(
+        'meta_key'   => 'has_paid_cotisation',
+        'meta_value' => array('publish', 'hello_asso'),
+        'meta_compare' => 'IN', // Cherche des valeurs correspondant à 'publish' ou 'hello_asso'
+        'fields'     => 'ID',   // On récupère uniquement les IDs des utilisateurs
+    );
+
+    $users = get_users( $args );
+
+    // Compter le nombre d'utilisateurs récupérés
+    $filtered_users = count( $users );
+
+    // Retourne le nombre d'utilisateurs filtrés
+    return $filtered_users;
+}
+
+
+add_shortcode('idesir_paid_adherents_counter', 'idesir_paid_adherents_counter_shortcode');
+
+
+/****************************************************************************
+ *  Se déclenche pour vérifier l'adresse mail à l'inscription
+ ****************************************************************************/
+function um_custom_validate_idesir_univmail( $key, $array, $args ) {
+
+    // Déjà on vérifie que ce n'est pas une adresse déjà utilisée.
+    if ( isset( $args['user_email'] ) and email_exists( $args['user_email'] ) ) {
+        UM()->form()->add_error( $key, __( 'Cette adresse est déjà associée à un compte.', 'ultimate-member' ) );
+    }
+
+    // Ensuite on vérifie que ce n'est pas une adresse @etudiant.univ-rennes1.fr
+    if ( isset( $args['user_email'] ) && str_contains( strtolower($args['user_email']), '@etudiant.univ-rennes1.fr') ) {
+        UM()->form()->add_error( $key, __( "Nope ! N'utilise pas ton adresse '@etudiant.univ-rennes1.fr', tu n'y auras plus accès quand tu seras grand !", 'ultimate-member' ) );
+    }
+
+    // Ensuite on vérifie que ce n'est pas une adresse @etudiant.univ-rennes.fr
+    if ( isset( $args['user_email'] ) && str_contains( strtolower($args['user_email']), '@etudiant.univ-rennes.fr') ) {
+        UM()->form()->add_error( $key, __( "Nope ! N'utilise pas ton adresse '@etudiant.univ-rennes.fr', tu n'y auras plus accès quand tu seras grand !", 'ultimate-member' ) );
+    }
+
+    // Ensuite on vérifie que ce n'est pas une adresse @icloud.com
+    if ( isset( $args['user_email'] ) && str_contains( strtolower($args['user_email']), '@icloud.com') ) {
+        UM()->form()->add_error( $key, __( "Nope ! N'utilise pas ton adresse '@icloud.com'. Nous aurons besoin de te contacter parfois.", 'ultimate-member' ) );
+    }
+
+    //var_dump(array($args['user_email'], str_contains( strtolower($args['user_email']), '@etudiant.univ-rennes1.fr')));
+    //die();
+
+
+}
+add_action( 'um_custom_field_validation_idesir_univmail', 'um_custom_validate_idesir_univmail', 30, 3 );
+
+
+/**********************************************************************************************
+ *  Créer le point d'entrée pour Hello Asso - On reçoit un message à chaque paiement
+ **********************************************************************************************/
+
+function helloasso_endpoint() {
+    add_rewrite_rule('^helloasso-notification/?', 'index.php?helloasso-notification=1', 'top');
+}
+add_action('init', 'helloasso_endpoint');
+
+add_filter('query_vars', function($vars) {
+    $vars[] = 'helloasso-notification';
+    return $vars;
+});
+
+function helloasso_endpoint_handler() {
+    $is_my_endpoint = get_query_var('helloasso-notification', false);
+    if ($is_my_endpoint && $_SERVER['REQUEST_METHOD'] == 'POST') {
+        // Gérez ici la requête POST
+        // Par exemple, vous pouvez récupérer des données POST avec $_POST
+        $POST=print_r($_POST, true);
+        $REQUEST=print_r($_REQUEST, true);
+        $HEADERS=print_r(apache_request_headers(), true);
+        $FILE = file_get_contents("php://input");
+        $JSON=json_decode($FILE, true);
+        error_log("Nouvelle requete POST --> $POST | REQUEST --> $REQUEST | HEADERS --> $HEADERS | FILE --> $FILE | JSON --> $JSON");
+
+        if (is_array($JSON)) {
+            $donation_id = $JSON['data']['id'] ?? null; // Récupère l'ID du paiement
+            $donor_email = check_paiement_id_by_helloasso($donation_id); // Vérifie si le paiement est légitime
+            apply_hello_asso_cotisation($donor_email, $donation_id); // Applique le changement de status
+
+        } else {
+            // Gérer le cas où $paymentData n'est pas un tableau ou ne contient pas les données attendues
+            die("Erreur lors du decodage de JSON");
+        }
+
+        wp_die(); // Arrêtez l'exécution après avoir géré la requête
+    }
+}
+add_action('template_redirect', 'helloasso_endpoint_handler');
+
+/************************************************************************
+ *  Vérifier auprès d'Helloasso que le paiement est légitime
+ ************************************************************************/
+
+function get_hello_asso_token() {
+
+    error_log("Recuperation du token helloasso ...");
+
+    // Informations d'identification
+    $client_id = getenv('HELLOASSO_CLIENT_ID');
+    $client_secret = getenv('HELLOASSO_CLIENT_SECRET');
+
+    // Initialiser cURL
+    $ch = curl_init('https://api.helloasso.com/oauth2/token');
+
+    // Préparer les données à envoyer
+    $data = http_build_query([
+        'client_id' => $client_id,
+        'client_secret' => $client_secret,
+        'grant_type' => 'client_credentials'
+    ]);
+
+    // Configurer les options de cURL
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/x-www-form-urlencoded']);
+
+    // Exécuter la requête et fermer cURL
+    $response = curl_exec($ch);
+    curl_close($ch);
+
+    // Décoder la réponse JSON
+    $responseData = json_decode($response, true);
+
+    // Extraire le token d'accès
+    $accessToken = $responseData['access_token'] ?? null;
+
+    if (!$accessToken) {
+        die("Erreur lors de l'obtention du token d'accès.");
+    }
+
+    error_log("Recuperation du token helloasso : OK !");
+
+    return $accessToken;
+    // À ce stade, $accessToken contient votre token d'accès
+}
+
+function check_paiement_id_by_helloasso( $item_id ) {
+
+    error_log("Verification du paiement (item_id=$item_id) ...");
+
+    $accessToken = get_hello_asso_token();
+
+    // Initialiser cURL
+    $ch = curl_init("https://api.helloasso.com/v5/items/$item_id");
+
+    // Configurer les options de cURL
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Authorization: Bearer ' . $accessToken,
+        'Content-Type: application/json'
+    ]);
+
+    // Exécuter la requête et fermer cURL
+    $paymentResponse = curl_exec($ch);
+    curl_close($ch);
+
+    // Décoder la réponse JSON
+    $paymentData = json_decode($paymentResponse, true);
+
+    // Traitement des données de paiement
+    // Assurez-vous que $paymentData est bien un tableau et contient les données nécessaires
+    if (is_array($paymentData)) {
+        $payerEmail = $paymentData['payer']['email'] ?? null; // Récupère l'email du payeur
+        $state = $paymentData['state'] ?? null; // Récupère l'état du paiement
+        $formSlug = $paymentData['order']['formSlug'] ?? null; // Récupère le nom du formulaire
+        $amount = $paymentData['amount'] ?? null; // Récupère le montant du paiement
+    } else {
+        // Gérer le cas où $paymentData n'est pas un tableau ou ne contient pas les données attendues
+        error_log("Erreur lors du decodage du paymentData : ce n est pas un tableau.");
+        die("Erreur lors du decodage de paymentData");
+    }
+
+    error_log("Verification du paiement (item_id=$item_id). Donnees recues : payerEmail=$payerEmail | state=$state | formSlug=$formSlug | amount=$amount");
+
+    if ( $state == "Processed" ) {
+        if ( $formSlug == "example-campaign" ) {
+            error_log("Verification du paiement (item_id=$item_id) : OK !");
+            return $payerEmail;
+        }
+    }
+
+    error_log("Verification du paiement (item_id=$item_id). KO state ($state)!= Processed OR formSlug ($formSlug)!= example-campaign");
+    die("Verification du paiement (item_id=$item_id). KO state ($state)!= Processed OR formSlug ($formSlug)!= example-campaign");
+}
+
+function apply_hello_asso_cotisation($donor_email, $donation_id) {
+    $user = get_user_by( 'email', $donor_email );
+
+    if ($user === false) {
+        // Aucun utilisateur trouvé avec cet e-mail
+        wp_mail( get_option( 'admin_email' ), "ERREUR sur un don Hello Asso", "Un don a été effectué avec l'adresse email $donor_email mais elle ne correspond à personne dans notre base !");
+        die("Un don a été effectué avec l'adresse email $donor_email mais elle ne correspond à personne dans notre base !");
+    }
+
+    $user_id = $user->data->ID;
+
+    update_user_meta( $user_id, 'has_paid_cotisation', 'hello_asso' );
+    update_user_meta( $user_id, 'has_paid_cotisation_hello_asso_item_id', $donation_id );
+    update_user_meta( $user_id, 'has_paid_cotisation_date', date("Y-m-d H:i:s") );
+
+    update_if_has_paid_cotisation( none, $user_id, none, none );
+}
+
+/**********************************************************************************************
+ *  Ajoute des filtres personnalisés sur la page des utilisateurs dans WordPress
+ **********************************************************************************************/
+add_action('restrict_manage_users', 'filter_by_custom_meta');
+
+function filter_by_custom_meta($which)
+{
+    // Template pour générer le menu déroulant de filtrage
+    $st = '<select name="custom_filter_%s" style="float:none;margin-left:10px;">
+        <option value="">%s</option>%s</select>';
+
+    // Générer les options personnalisées
+    $options = '
+        <option value="has_paid_cotisation">A payé son adhésion</option>
+        <option value="etudiant">Étudiants</option>';
+
+    // Combiner le template et les options
+    $select = sprintf($st, $which, __( 'Filtrer par...' ), $options);
+
+    // Affiche le menu déroulant et le bouton de filtrage
+    echo $select;
+    submit_button(__('Filtrer'), null, $which, false);
+}
+
+add_filter('pre_get_users', 'filter_users_by_custom_meta');
+
+function filter_users_by_custom_meta($query)
+{
+    global $pagenow;
+
+    // Assurer que nous sommes bien sur la page de gestion des utilisateurs dans l'admin
+    if (is_admin() && 'users.php' == $pagenow) {
+
+        // Récupère la valeur du filtre sélectionné (haut ou bas de la page)
+        $top = $_GET['custom_filter_top'] ?? null;
+        $bottom = $_GET['custom_filter_bottom'] ?? null;
+
+        // Si un filtre a été sélectionné
+        if (!empty($top) || !empty($bottom)) {
+            $selected_filter = !empty($top) ? $top : $bottom;
+            $meta_query = [];
+
+            // Applique les filtres basés sur le choix sélectionné
+            switch ($selected_filter) {
+                // Filtrer les utilisateurs qui ont payé leur adhésion
+                case 'has_paid_cotisation':
+                    $meta_query[] = array(
+                        'key' => 'has_paid_cotisation',
+                        'value' => array('publish', 'hello_asso'),
+                        'compare' => 'IN'
+                    );
+                    break;
+
+                // Filtrer les utilisateurs qui ont "Étudiant" dans type-profil
+                case 'etudiant':
+                    $meta_query[] = array(
+                        'key' => 'type-profil',
+                        'value' => 'Étudiant',
+                        'compare' => 'LIKE'
+                    );
+                    break;
+            }
+
+            // Appliquer la meta_query au WP_User_Query
+            $query->set('meta_query', $meta_query);
+        }
+    }
+}
+
+// Ajoute une colonne "Promotion" sur la page des utilisateurs
+add_filter('manage_users_columns', 'add_promotion_column');
+function add_promotion_column($columns) {
+    $columns['promotion'] = 'Promotion';  // Ajoute une colonne intitulée "Promotion"
+    return $columns;
+}
+
+// Affiche la méta-donnée "promotion" dans la colonne ajoutée
+add_filter('manage_users_custom_column', 'show_promotion_column', 10, 3);
+function show_promotion_column($value, $column_name, $user_id) {
+    if ($column_name == 'promotion') {
+        // Récupère la méta-donnée "promotion" de l'utilisateur
+        $promotion = get_user_meta($user_id, 'promotion', true);
+
+        // Retourne la valeur de la méta-donnée, ou "N/A" si elle est vide
+        return !empty($promotion) ? $promotion : 'N/A';
+    }
+    return $value;
+}
+
+// Rendre la colonne "Promotion" triable
+add_filter('manage_users_sortable_columns', 'promotion_column_sortable');
+function promotion_column_sortable($columns) {
+    $columns['promotion'] = 'promotion';
+    return $columns;
+}
+
+// Tri des utilisateurs par la méta-donnée "promotion"
+add_action('pre_get_users', 'promotion_column_orderby');
+function promotion_column_orderby($query) {
+    if (!is_admin()) {
+        return;
+    }
+
+    $orderby = $query->get('orderby');
+
+    if ($orderby == 'promotion') {
+        $query->set('meta_key', 'promotion');
+        $query->set('orderby', 'meta_value');
+    }
+}
+
+/**********************************************************************************************
+ *  Ajoute les boutons de gestionde l'adhésion sur la page des utilisateurs dans WordPress
+ **********************************************************************************************/
+// Ajouter un nouveau bloc dans la page d'édition de l'utilisateur
+add_action('edit_user_profile', 'add_idesir_section');
+add_action('show_user_profile', 'add_idesir_section');
+
+function add_idesir_section($user) {
+    // Récupérer la valeur actuelle de has_paid_cotisation pour l'utilisateur
+    $has_paid_cotisation = get_user_meta($user->ID, 'has_paid_cotisation', true);
+    ?>
+    <h2>Zone IDESIR</h2>
+    <table class="form-table">
+        <tr>
+            <th><label for="has_paid_cotisation">Statut d'adhérent</label></th>
+            <td>
+                <?php if ($has_paid_cotisation === 'publish' || $has_paid_cotisation === 'hello_asso'): ?>
+                    <!-- Bouton pour retirer le statut d'adhérent -->
+                    <form method="post" action="">
+                        <input type="hidden" name="idesir_action" value="remove_status">
+                        <?php wp_nonce_field('idesir_nonce_action', 'idesir_nonce_field'); ?>
+                        <input type="submit" class="button button-secondary" value="Retirer le statut d'adhérent">
+                    </form>
+                <?php else: ?>
+                    <!-- Bouton pour marquer comme adhérent -->
+                    <form method="post" action="">
+                        <input type="hidden" name="idesir_action" value="mark_member">
+                        <?php wp_nonce_field('idesir_nonce_action', 'idesir_nonce_field'); ?>
+                        <input type="submit" class="button button-primary" value="Marquer manuellement comme adhérent">
+                    </form>
+                <?php endif; ?>
+            </td>
+        </tr>
+    </table>
+    <?php
+}
+
+// Traiter les actions du formulaire
+add_action('personal_options_update', 'handle_idesir_actions');
+add_action('edit_user_profile_update', 'handle_idesir_actions');
+
+function handle_idesir_actions($user_id) {
+    // Vérifier la présence du nonce et son validité
+    if (!isset($_POST['idesir_nonce_field']) || !wp_verify_nonce($_POST['idesir_nonce_field'], 'idesir_nonce_action')) {
+        return;
+    }
+
+    // Vérifier quelle action a été soumise
+    if (isset($_POST['idesir_action'])) {
+        if ($_POST['idesir_action'] == 'mark_member') {
+            // Marquer comme adhérent
+            update_user_meta($user_id, 'has_paid_cotisation', 'publish');
+            update_user_meta($user_id, 'has_paid_cotisation_date', date('Y-m-d H:i:s'));
+        } elseif ($_POST['idesir_action'] == 'remove_status') {
+            // Retirer le statut d'adhérent
+            update_user_meta($user_id, 'has_paid_cotisation', 'canceled');
+        }
+    }
+}
