@@ -124,11 +124,12 @@ if os.environ.get("TEST_RESTART_DURING_COPY") == "1":
     pathlib.Path(os.environ["TEST_STARTED"]).write_text("changed")
 """)
         executable(self.bin / "tar", """#!/usr/bin/env python3
-import gzip, sys
+import gzip, os, sys
 args = sys.argv[1:]
 if "-czf" in args:
     with gzip.open(args[args.index("-czf") + 1], "wb") as target:
         target.write(b"archive")
+    sys.exit(int(os.environ.get("TEST_TAR_STATUS", "0")))
 elif "-cf" in args:
     sys.stdout.buffer.write(b"test archive")
 else:
@@ -178,7 +179,7 @@ else:
         (self.root / "wordpress/wp-content/plugin.php").write_text("plugin")
         (self.root / "metabase/csv.metabase-driver.jar").write_bytes(b"driver")
         (self.bin / "tar").unlink()
-        text = self.script.read_text().replace("tar -C / -czf", f"tar -C {shlex.quote(str(fake_root))} -czf")
+        text = self.script.read_text().replace("tar_live -C / -czf", f"tar_live -C {shlex.quote(str(fake_root))} -czf")
         self.script.write_text(text)
 
         result = self.run_source(TEST_REAL_TAR="1")
@@ -198,6 +199,13 @@ else:
         self.assertEqual((target / "metabase/metabase.db.mv.db").read_bytes(), b"cold h2")
         self.assertEqual((target / "wordpress/wp-content/plugin.php").read_text(), "plugin")
         self.assertEqual((target / "limesurvey/html/index.php").read_bytes(), b"limesurvey")
+
+    def test_only_tar_changed_file_warning_is_tolerated(self):
+        warned = self.run_source(TEST_TAR_STATUS="1")
+        self.assertEqual(warned.returncode, 0, warned.stderr.decode())
+        failed = self.run_source(TEST_TAR_STATUS="2")
+        self.assertEqual(failed.returncode, 2)
+        self.assertEqual(failed.stdout, b"")
 
     def test_dump_failure_does_not_stop_metabase(self):
         result = self.run_source(TEST_DUMP_FAIL="limesurvey_bdd")

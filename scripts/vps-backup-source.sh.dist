@@ -116,14 +116,18 @@ PY
 
 docker inspect wordpress wordpress_bdd limesurvey limesurvey_bdd metabase metabase_bdd nginx-pm \
     > "$work/docker-container-inspect.json"
-tar -C / -czf "$work/racine.tar.gz" \
+# Les sites restent actifs : le code 1 de tar (fichier modifié pendant la lecture) est toléré.
+tar_live() {
+    tar "$@" || { local code=$?; [[ "$code" == 1 ]] || return "$code"; }
+}
+tar_live -C / -czf "$work/racine.tar.gz" \
     --exclude='./srv/idesir-example/docker/metabase/metabase.db.mv.db' \
     --exclude='./srv/idesir-example/docker/metabase/metabase.db.trace.db' \
     --exclude='./srv/idesir-example/docker/nginx-proxy-manager/data/database.sqlite*' \
     "./var/lib/docker/volumes/$wp_volume/_data" \
     ./srv/idesir-example/docker/wordpress/.htaccess ./srv/idesir-example/docker/metabase \
     ./srv/idesir-example/docker/nginx-proxy-manager ./srv/idesir-example/docker/docker-compose.yml
-tar -C "$root/wordpress/wp-content" -czf "$work/wordpress-wp-content.tar.gz" .
+tar_live -C "$root/wordpress/wp-content" -czf "$work/wordpress-wp-content.tar.gz" .
 docker export limesurvey | gzip > "$work/limesurvey-conteneur.tar.gz"
 gzip -t "$work/racine.tar.gz" "$work/wordpress-wp-content.tar.gz" \
     "$work/limesurvey-conteneur.tar.gz" "$work/metabase-h2.mv.db.gz"
